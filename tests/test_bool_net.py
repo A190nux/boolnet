@@ -442,6 +442,60 @@ class TestInfluence(unittest.TestCase):
             self.assertFalse(net.has_contradiction())
 
 
+class TestMargin(unittest.TestCase):
+
+    def _net(self, cols, out_w):
+        """Single-layer net on 2 inputs; cols = list of required-literal
+        index lists over the augmented input [x0, x1, ¬x0, ¬x1]."""
+        net = BooleanNetwork(2, [len(cols)], seed=0)
+        L = net.layers[0]
+        for j, req in enumerate(cols):
+            for i in range(4):
+                L.W[i][j] = int(i in req)
+        net.out_w = list(out_w)
+        return net
+
+    def test_hand_checked_values(self):
+        from bool_net import boolean_margin
+        # Target: x0 AND x1. Net: neurons [x0], [x1], both connected → OR.
+        data = {(0, 0): 0, (0, 1): 0, (1, 0): 0, (1, 1): 1}
+        pd = PackedData(data)
+        net = self._net([[0], [1]], [1, 1])
+        # (0,1) and (1,0) are false positives with 1 active neuron each.
+        self.assertEqual(boolean_margin(net, pd), 2)
+        # Target OR-saturated: output 1 everywhere via 2 always-on paths.
+        net = self._net([[], []], [1, 1])
+        data0 = {x: 0 for x in data}
+        self.assertEqual(boolean_margin(net, PackedData(data0)), 8)  # 4 rows × 2 active
+        # False negative: neuron [x0, ¬x1] on row (1,1) → 1 failing literal;
+        # disconnected neuron [] → 0 failing + 1 for being disconnected.
+        net = self._net([[0, 3], []], [1, 0])
+        self.assertEqual(boolean_margin(net, PackedData({(1, 1): 1})), 1)
+
+    def test_margin_is_a_strict_tie_breaker(self):
+        from bool_net import boolean_margin
+        data, _ = make_dataset(5, majority, observed_fraction=1.0, seed=0)
+        rng = random.Random(1)
+        for _ in range(20):
+            net = random_net(rng, 5, [6])
+            obj = Objective(data, margin=True)
+            extra = obj(net) - compute_loss(net, data)
+            self.assertGreaterEqual(extra, 0)
+            self.assertLess(extra, 1)        # never worth a training error
+
+    def test_margin_rejects_multilayer_and_training_is_sane(self):
+        from bool_net import boolean_margin
+        data, _ = make_dataset(4, custom, observed_fraction=1.0, seed=0)
+        with self.assertRaises(NotImplementedError):
+            boolean_margin(BooleanNetwork(4, [3, 2], seed=0), PackedData(data))
+        for seed in range(3):
+            net = BooleanNetwork(4, [6], seed=seed)
+            start = compute_loss(net, data)
+            train(net, data, verbose=False, seed=seed, margin=True, max_stuck=10)
+            self.assertLessEqual(compute_loss(net, data), start)
+            self.assertFalse(net.has_contradiction())
+
+
 class TestEnsemble(unittest.TestCase):
 
     def test_vote_and_packed_vote_agree(self):

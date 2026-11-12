@@ -725,6 +725,94 @@ A dense AND‑neuron with about 11 of 17 signals required is false on essentiall
 
 ---
 
+### Step 22 — MONK‑2: the search has two blind spots (and a failed fix)
+
+MONK‑2 ("exactly two of a1..a6 equal 1") was the one benchmark where BoolNet still trailed the decision tree (~80% vs 86.6%). The first question was whether that is a capacity, search or generalization problem.
+
+**It's representable.** Hand‑built networks compute MONK‑2 with **0 errors** on all 432 inputs:
+- `[15]` is the 15‑term DNF: one AND‑neuron per pair, e.g. `a1=1 ∧ a2=1 ∧ ¬a3=1 ∧ ¬a4=1 ∧ ¬a5=1 ∧ ¬a6=1`.
+- `[6,15]` has layer 0 pass the six `ak=1` bits through, and layer 1 form the pairs.
+
+**But the search can't find it even with every answer given.** Trained on the *full* 432‑row table, so generalization plays no part (3 seeds × 3 restarts, `max_steps=1000`):
+
+```
+[8,4]    67.1  67.1  67.1        ← exactly "always output 0" (142/432 rows are positive)
+[16,8]   69.9  67.1  79.2
+[6,15]   32.9  32.9  32.9        ← exactly "always output 1"
+[15]     91.7  91.7  90.7
+[20]     91.2  90.3  32.9
+```
+
+**Diagnosis: two mirror‑image traps.** Both come from what the Boolean derivative is: *would flipping this one weight, alone, flip the output?* Redundancy hides that.
+
+1. **AND gated on a dead signal** (`[8,4]`, `[16,8]`). At init, one layer‑0 neuron fired on 0% of rows. With one‑hot inputs, requiring two values of the same attribute (e.g. `a1=1 ∧ a1=2`) can never be true, which is a contradiction the `x ∧ ¬x` check can't see. The initial network outputs 1 on far too many rows. The quickest loss reduction is to make every output neuron require that dead neuron: steps 1–4 do exactly that, gaining 44 + 38 + 10 + 4 errors, and arrive at "always 0". From there, **only 3 of 304 possible flips change anything at all**, so the run stops after 5 random perturbations. Every step was a genuine loss improvement, so greedy search will always walk into this.
+2. **OR saturation** (`[6,15]`, one `[20]` run). At init the `[6,15]` net outputs 1 on all 432 rows, with **at least 4 active output neurons on every row**. Turning one neuron off can't change an OR that three others still hold at 1, so **0 of 399 weights have a nonzero derivative**. The run is dead at step 1. Wider final layers make this more likely, which also helps explain why bigger networks kept doing worse (Steps 16, 18).
+
+**Failed fix: a dead‑neuron penalty (removed from the code).** The idea was to make trap 1 impossible: add a cost larger than the entire dataset's loss for every neuron that fires on no training row. Then killing a neuron is never accepted, reviving one is always rewarded, and an unneeded neuron can still be dropped legitimately by disconnecting it at the output (a move backprop can see and undo). It was implemented inside `Objective`, so single flips, pairs, neutral moves and polishing all respected it:
+
+```python
+# Objective.__call__, with dead_penalty=True
+out, dead = net.forward_packed_dead(self.pd)   # packed forward that also counts
+                                               # neurons firing on zero rows
+v = popcount((out ^ y) & full) + (n_rows + 1) * dead
+```
+
+Full‑table fit, same setup as above (without → with the penalty):
+
+```
+[8,4]    67.1  67.1  67.1   →   72.7  74.1  68.1
+[16,8]   69.9  67.1  79.2   →   83.1  77.8  69.9
+[6,15]   32.9  32.9  32.9   →   32.9  32.9  32.9
+[15]     91.7  91.7  90.7   →   76.4  76.2  79.2
+[20]     91.2  90.3  32.9   →   88.2  76.9  32.9
+```
+
+It helped the two‑layer nets a little, did nothing for OR saturation (it can't: no neuron there is dead), and made the one‑layer nets clearly *worse*. It was never close to fitting a function that is known to be representable. It treated a symptom of trap 1 only, so it was removed rather than kept as an option.
+
+**What the failure points to.** Both traps are plateaus on which the loss can't tell a useful move from a useless one. Real‑valued networks don't have this problem, because the gradient still says *how close* a unit is to switching. The next experiment adds that missing signal: a "Boolean margin", measuring how far each wrong row is from flipping, used as a tie‑breaker so it never trades away an actual error. This is the same idea as the make/break counts in WalkSAT‑style SAT solvers.
+
+---
+
+### Step 23 — A Boolean margin, and the escape budget: the first exact fit of MONK‑2
+
+**The margin** (`train(..., margin=True)`, single‑layer networks only for now; prototype). For each misclassified row, it counts how far the row is from being fixed:
+
+- **False positive** (output 1, label 0): the number of connected output neurons firing on the row. All of them must be switched off, and switching one off is progress even while the OR still outputs 1. This targets OR saturation.
+- **False negative** (output 0, label 1): over all neurons, the fewest required literals that are false on the row, plus 1 if that neuron isn't connected to the output. That is the neuron closest to firing.
+
+The sum over error rows is added to the objective with a weight small enough that a whole dataset's worth of margin is worth less than one training error. It is a strict tie‑breaker: it never trades away an actual error (a test checks this). On a plateau, backprop returns few or no candidates, because every derivative is 0. So when the margin is on and no backprop candidate improves, every safe flip is scored too.
+
+**First result: mixed.** Full‑domain MONK‑2 fit (all 432 rows; 3 seeds × 3 restarts, `max_steps=1000`):
+
+```
+[15]   without margin   91.7  91.7  90.7
+       with margin      87.0  87.7  89.4        (~4× slower)
+[20]   without margin   91.2  90.3  32.9
+       with margin      94.0  81.0  79.6        ← escapes the "always 1" trap, but not uniformly better
+```
+
+**Why: no run used its step budget.** Traces show every run ended *stuck* after 6–81 steps. The margin does give direction: a `[15]` start that is dead without it, stuck at 290 errors from step 1, reaches 136 with it. But it descends more greedily into a strict local minimum, where no single flip improves errors *or* margin. `train()` then allows only **5** consecutive random perturbations before giving up. That limit was hard‑coded; it is now `train(..., max_stuck=5)`, with the default unchanged (fingerprint verified).
+
+**With `max_stuck=50`** (`max_steps=3000`; same seeds):
+
+```
+                          max_stuck=5            max_stuck=50
+[15]   without margin     91.7  91.7  90.7   →   92.6  94.0  94.0
+       with margin        87.0  87.7  89.4   →   96.8  92.1  94.9
+[20]   without margin     91.2  90.3  32.9   →   94.7  96.3  97.2
+       with margin        94.0  81.0  79.6   →  100.0  96.8  96.3
+```
+
+What this shows:
+
+- **The escape budget is the main lever.** Letting runs keep perturbing lifts every configuration by 3–6 points and rescues the always‑1 trap (32.9 → 97.2), even with no margin at all.
+- **With a real escape budget, the margin helps.** It adds about 1–3 points on average, and it produced **the first exact fit of MONK‑2** (`[20]`, 100% of all 432 rows). This is a function the search had never come close to fitting before (Step 22: 33–92%).
+- **Caveats.** 3 seeds per configuration is suggestive, not conclusive: one `[15]` margin seed is still below its no‑margin counterpart. Cost is real: 9 runs took 8.5–25 minutes on one core, and the margin roughly doubles it. The margin exists only for single‑layer networks; the two‑layer version ("how many flips from switching" through a hidden layer) is recursive and not yet defined.
+
+**Not yet tested:** whether better *fitting* turns into better *generalization* on the official MONK‑2 split (169 training rows), where BoolNet is at ~80% and the decision tree at 86.6%. Fitting the full table only shows the search can find the concept when every answer is given.
+
+---
+
 ## How This Compares to Standard (Real‑Valued) Backprop
 
 **Why real backprop is a single, cheap pass.** Differentiation is linear: the multivariate chain rule says a total derivative is a *sum* of path contributions. That linearity is what lets standard backprop cache one local Jacobian per layer during the forward pass, then compose them backward with a single matrix multiply per layer — never touching the raw data again. Cost stays proportional to network size, `O(depth × width²)`, same order as the forward pass.

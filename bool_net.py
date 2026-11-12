@@ -762,16 +762,20 @@ class Objective:
     """
 
     def __init__(self, data, lam: float = 0.0, mu: float = 0.0,
-                 n_inputs: int = None):
+                 n_inputs: int = None, margin: bool = False):
         self.pd = as_packed(data)
         self.lam = lam
         self.mu = mu
+        # Margin tie-breaker (Step 23): weighted so that a whole dataset's
+        # worth of margin is still worth less than one training error.
+        self.margin = margin
+        self._margin_eps = None
         self._n_inputs = n_inputs
         self._infl_pd = None
 
     @property
     def regularized(self) -> bool:
-        return bool(self.lam or self.mu)
+        return bool(self.lam or self.mu or self.margin)
 
     def influence(self, net) -> float:
         if self._infl_pd is None:
@@ -784,7 +788,71 @@ class Objective:
             v += self.lam * net.complexity()
         if self.mu:
             v += self.mu * self.influence(net)
+        if self.margin:
+            if self._margin_eps is None:
+                w = net.layers[-1]
+                bound = self.pd.n_rows * (w.input_width + w.output_width + 1)
+                self._margin_eps = 1.0 / (bound + 1)
+            v += self._margin_eps * boolean_margin(net, self.pd)
         return v
+
+
+def boolean_margin(net: BooleanNetwork, pd: PackedData) -> int:
+    """
+    How far the misclassified rows are from being fixed — the signal the
+    Boolean derivative lacks on plateaus (README Steps 22-23). Summed over
+    error rows:
+
+      • false positive (output 1, label 0): the number of connected output
+        neurons firing on the row — all of them must be switched off, and
+        removing one is progress even while the OR still outputs 1;
+      • false negative (output 0, label 1): over all last-layer neurons,
+        the fewest required literals that are false on the row, plus 1 if
+        that neuron isn't connected to the output — the closest neuron to
+        firing.
+
+    Single-layer networks only, for now (prototype).
+    """
+    if len(net.layers) != 1:
+        raise NotImplementedError("boolean_margin: single-layer networks only")
+    layer = net.layers[0]
+    W = layer.W
+    rows = getattr(pd, "_aug_row_ints", None)
+    if rows is None:
+        rows = []
+        for x in pd.rows:
+            v = 0
+            for i, b in enumerate(augment(x)):
+                if b:
+                    v |= 1 << i
+            rows.append(v)
+        pd._aug_row_ints = rows
+    req = []
+    for j in range(layer.output_width):
+        m = 0
+        for i in range(layer.input_width):
+            if W[i][j]:
+                m |= 1 << i
+        req.append(m)
+    connected = net.out_w
+    err = error_mask(net, pd)
+    total = 0
+    while err:
+        low = err & -err
+        r = low.bit_length() - 1
+        err ^= low
+        xr = rows[r]
+        if (pd.y_mask >> r) & 1:          # false negative
+            best = None
+            for j, m in enumerate(req):
+                c = (m & ~xr).bit_count() + (0 if connected[j] else 1)
+                if best is None or c < best:
+                    best = c
+            total += best
+        else:                              # false positive
+            total += sum(1 for j, m in enumerate(req)
+                         if connected[j] and not (m & ~xr))
+    return total
 
 
 def compute_objective(net: BooleanNetwork, data, lam: float = 0.0,
@@ -984,6 +1052,8 @@ def train(
     neutral:    str   = None,
     tabu_len:   int   = 20,
     max_neutral: int  = 100,
+    margin:     bool  = False,
+    max_stuck:  int   = 5,
 ) -> BooleanNetwork:
     """
     Train using Boolean backpropagation.
@@ -1022,12 +1092,21 @@ def train(
                   weights (a tabu list, to stop it undoing its own moves).
     At most `max_neutral` consecutive neutral moves are made before the
     usual fallbacks take over; any improving move resets the count.
+
+    `margin` (single-layer networks only, prototype) adds the Boolean margin
+    as a strict tie-breaker — how far misclassified rows are from being
+    fixed — and, when no backprop candidate improves, scores every safe
+    flip so the margin can act on plateaus where all derivatives are 0.
+
+    `max_stuck` is how many consecutive random perturbations are tried
+    without improvement before giving up (default 5, the original value).
+    Raising it was the biggest single lever for fitting MONK-2 (Step 23).
     """
     rng = random.Random(seed)
     best_state, best_obj = None, float('inf')
     packed = as_packed(train_data)   # pack once; all loss evals use it
-    objective = Objective(packed, lam, mu, n_inputs=net.n_inputs)
-    MAX_STUCK = 5
+    objective = Objective(packed, lam, mu, n_inputs=net.n_inputs, margin=margin)
+    MAX_STUCK = max_stuck
     n_train = len(train_data)
     stuck_counter = 0
     all_wids = list(net.all_weight_ids())
@@ -1102,6 +1181,19 @@ def train(
                   and wid not in tabu
                   and (neutral == "any" or _weight_value(net, wid) == 1)):
                 neutral_wid = wid          # first in vote order
+
+        if best_wid is None and margin:
+            # On a plateau backprop can return few or no candidates (every
+            # derivative is 0 when an OR is saturated or an AND is gated
+            # shut). The margin can still rank flips there, so score the
+            # remaining safe flips too (Step 23).
+            scored = set(safe_candidates)
+            for wid in all_wids:
+                if wid in scored or not net.is_safe_flip(wid):
+                    continue
+                score = _score_single_flip(net, objective, wid, current)
+                if score > best_net_score:
+                    best_net_score, best_wid = score, wid
 
         if best_wid is not None:
             net.flip_weight(best_wid)
