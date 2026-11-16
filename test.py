@@ -1,5 +1,5 @@
 """
-test.py — Ten investigations, each producing numbers to fold back into the README:
+test.py — Eleven investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -14,6 +14,7 @@ test.py — Ten investigations, each producing numbers to fold back into the REA
   8. Sparse initialization: are sparse networks easier to search?
   9. Does sparse initialization hurt the toy benchmarks?
  10. MONK's with the configuration chosen on a validation split.
+ 11. MONK's with the configuration chosen by 5-fold cross-validation.
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -661,6 +662,67 @@ def run_validation_section(seeds=range(10)):
     print()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 11. MONK's with configuration chosen by 5-fold cross-validation
+# ─────────────────────────────────────────────────────────────────────────────
+
+CV_CONFIGS = ["[8,4]", "[8,4] stuck50", "[15] stuck50", "[20] stuck50"]   # cheapest first
+
+
+def _cv_folds(train_data, seed, k=5):
+    rows = list(train_data.items())
+    random.Random(2000 + seed).shuffle(rows)
+    return [dict(rows[i::k]) for i in range(k)]
+
+
+def _cv_job(job):
+    """fold f in 0..k-1: train on the other folds, score on fold f.
+    fold None: train on the full official training set, score on test."""
+    problem, seed, cfg, fold = job
+    train_data, test_data = load_monks(problem)
+    if fold is not None:
+        folds = _cv_folds(train_data, seed)
+        test_data = folds[fold]
+        train_data = {x: y for i, f in enumerate(folds) if i != fold for x, y in f.items()}
+    widths, kw = VAL_CONFIGS[cfg]
+    net = train_with_restarts(17, widths, train_data, n_restarts=3,
+                              verbose=False, seed=seed * 10 + (fold if fold is not None else 9),
+                              **kw)
+    tr, te = evaluate(net, train_data, test_data, verbose=False)
+    return problem, seed, cfg, fold, te
+
+
+def run_cv_section(seeds=range(10), k=5):
+    print("=" * 78)
+    print("11. MONK'S WITH CONFIGURATION CHOSEN BY 5-FOLD CROSS-VALIDATION")
+    print("=" * 78)
+    jobs = [(p, s, c, f) for p in (1, 2, 3) for s in seeds for c in CV_CONFIGS
+            for f in list(range(k)) + [None]]
+    res = _parallel_map(_cv_job, jobs)
+    acc = {(p, s, c, f): te for p, s, c, f, te in res}
+    for p in (1, 2, 3):
+        train_data, test_data = load_monks(p)
+        tree = evaluate(DecisionTree(train_data), train_data, test_data, verbose=False)[1]
+        cv = {(s, c): sum(acc[(p, s, c, f)] for f in range(k)) / k
+              for s in seeds for c in CV_CONFIGS}
+        chosen, tests = [], []
+        for s in seeds:
+            best = max(CV_CONFIGS, key=lambda c: (cv[(s, c)], -CV_CONFIGS.index(c)))
+            chosen.append(best)
+            tests.append(acc[(p, s, best, None)])
+        m, se = _mean_se(tests)
+        print(f"  MONK-{p}: decision tree {100*tree:.1f}%")
+        print(f"    BoolNet, config chosen by 5-fold CV:  test {100*m:5.1f}% ± {100*se:.1f}"
+              f"   (per seed: {', '.join(f'{100*t:.0f}' for t in tests)})")
+        print(f"    chosen: { {c: chosen.count(c) for c in CV_CONFIGS if chosen.count(c)} }")
+        print(f"    does CV rank configs like test does? (reference only, not used for selection)")
+        for c in CV_CONFIGS:
+            cvm, cvse = _mean_se([cv[(s, c)] for s in seeds])
+            tm, tse = _mean_se([acc[(p, s, c, None)] for s in seeds])
+            print(f"      {c:16s} CV {100*cvm:5.1f}% ± {100*cvse:.1f}   test {100*tm:5.1f}% ± {100*tse:.1f}")
+    print()
+
+
 if __name__ == "__main__":
     run_convergence_section()
     run_complexity_section()
@@ -672,3 +734,4 @@ if __name__ == "__main__":
     run_sparse_init_section()
     run_sparse_toy_section()
     run_validation_section()
+    run_cv_section()

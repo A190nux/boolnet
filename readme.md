@@ -857,6 +857,42 @@ What this shows:
 
 ---
 
+### Step 25 — 5‑fold cross‑validation: the final MONK's numbers
+
+Step 24's single 25% holdout (43 rows for MONK‑2) ranked MONK‑2's configurations in the wrong order. `test.py` section 11 replaces it with **5‑fold cross‑validation** on the official training set: every training row is used for validation exactly once, and each configuration is scored by its mean fold accuracy. The winner is retrained on the full training set and tested once. There are 10 seeds, and each gets its own fold assignment and training seeds. The margin was dropped from the candidates (Step 24: slow, no generalization benefit), leaving `[8,4]`, and `[8,4]`, `[15]`, `[20]` with `max_stuck=50`.
+
+**Result (test accuracy, mean ± standard error over 10 seeds):**
+
+```
+                 decision tree   single holdout (Step 24)   5-fold CV
+MONK-1               92.6             99.3 ± 0.4            98.1 ± 1.0
+MONK-2               86.6             81.0 ± 1.5            82.5 ± 1.8
+MONK-3 (noisy)       89.8             95.5 ± 1.3            96.9 ± 0.5
+```
+
+**Does CV rank configurations the way test does?** (Shown for reference only; test was never used for selection.)
+
+```
+                    MONK-1                  MONK-2                  MONK-3
+                    CV         test         CV         test         CV         test
+[8,4]               94.7±0.9   97.2±1.2     68.0±1.7   76.9±2.1     92.4±0.3   97.1±0.5
+[8,4] stuck50       96.9±0.7   98.8±0.8     74.8±1.3   81.9±1.8     91.1±0.4   95.6±0.3
+[15]  stuck50       94.5±0.6   97.5±0.8     69.7±1.2   82.5±1.0     83.2±1.0   90.3±0.7
+[20]  stuck50       94.1±0.7   96.2±1.0     70.6±1.5   83.2±1.4     81.1±0.8   89.9±1.0
+
+chosen by CV:   MONK-1 [8,4] stuck50 ×8, [15] stuck50 ×2
+                MONK-2 [8,4] stuck50 ×8, [8,4] ×1, [20] stuck50 ×1
+                MONK-3 [8,4] ×9, [8,4] stuck50 ×1
+```
+
+What this shows:
+
+- **CV ranks the configurations sensibly on all three problems.** On MONK‑1 and MONK‑3 it picks the test‑best configuration almost every time. On MONK‑2 it picks `[8,4] stuck50`, which is within about 1 point (one standard error) of the wide networks on test, so that is effectively a tie.
+- **MONK‑2's remaining gap is real, not a selection artifact.** With fresh training seeds the wide networks score 82.5–83.2% on test, not Step 24's 85.0%; part of that was seed luck. Even the best *fixed* configuration trails the decision tree by 3–4 points. "Exactly two of six" is a counting concept, the same weakness as majority (Step 15). The search can now *fit* it (Step 23), but generalizing it from 169 rows favors the tree's bias.
+- **Final standing on the MONK's problems**, with selection done properly: BoolNet beats the decision tree on **MONK‑1 (98.1 vs 92.6)** and **noisy MONK‑3 (96.9 vs 89.8)**, and trails it on **MONK‑2 (82.5 vs 86.6)**. It beats nearest neighbour on all three (83.8 / 72.2 / 87.5).
+
+---
+
 ## How This Compares to Standard (Real‑Valued) Backprop
 
 **Why real backprop is a single, cheap pass.** Differentiation is linear: the multivariate chain rule says a total derivative is a *sum* of path contributions. That linearity is what lets standard backprop cache one local Jacobian per layer during the forward pass, then compose them backward with a single matrix multiply per layer — never touching the raw data again. Cost stays proportional to network size, `O(depth × width²)`, same order as the forward pass.
