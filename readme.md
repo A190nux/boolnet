@@ -813,6 +813,50 @@ What this shows:
 
 ---
 
+### Step 24 — MONK's with configuration chosen on validation (the honest number)
+
+Steps 16–23 compared fixed configurations on the MONK's test sets. Choosing among them by looking at those numbers would be tuning on test, because each test set is the entire 432‑input domain. `test.py` section 10 does it properly. For each problem and each of 10 seeds:
+
+1. Split the official training rows 75/25 into *fit* and *validation*.
+2. Train six candidate configurations on *fit* and pick the best on *validation*, ties going to the cheaper one.
+3. Retrain the winner on the full official training set and score it on test once.
+
+The candidates were `[8,4]` (the current default); `[8,4]`, `[15]` and `[20]` with `max_stuck=50`; and `[15]` and `[20]` with `max_stuck=50` plus the margin. All use the sparse default init and λ=0.
+
+**Result (test accuracy, mean ± standard error over 10 seeds):**
+
+```
+                 decision tree   nearest neighbour   BoolNet (chosen on validation)
+MONK-1               92.6             83.8               99.3 ± 0.4
+MONK-2               86.6             72.2               81.0 ± 1.5
+MONK-3 (noisy)       89.8             87.5               95.5 ± 1.3
+```
+
+**Each configuration fixed** (for reference only; *not* used for selection):
+
+```
+                        MONK-1                    MONK-2                    MONK-3
+                        val   test       s/run    val   test       s/run    val   test       s/run
+[8,4]                   87.1  97.1±1.4     1.6    71.9  75.2±1.5    14.8    90.0  96.6±0.6     3.2
+[8,4] stuck50           92.9  99.0±0.8     6.5    71.2  80.9±1.4    79.5    90.0  94.7±0.5    76.6
+[15] stuck50            91.6  97.7±0.6     0.5    64.4  84.4±0.8    75.5    80.0  91.4±1.2    96.8
+[20] stuck50            89.4  96.5±0.7     1.5    65.3  85.0±1.0    98.7    82.9  89.4±1.2   127.1
+[15] stuck50 margin     95.2  99.3±0.3     0.6    67.9  82.5±1.1   710.0    81.3  92.2±1.2   859.0
+[20] stuck50 margin     96.1  98.3±0.9     1.6    65.6  82.6±1.2  1067.8    85.5  92.8±1.0  1132.0
+```
+
+What this shows:
+
+- **MONK‑1 and MONK‑3 are clear wins** that survive honest selection. BoolNet beats the decision tree by about 7 and 6 points, with small error bars.
+- **MONK‑2 still trails the tree** (81.0 vs 86.6), and *validation is part of the reason*. Wide networks with a larger escape budget reach 84–85% on test, close to the tree. But they score *lowest* on validation (64–65%, vs 72% for `[8,4]`), so the procedure rarely picks them. A 43‑row validation split carved from 169 training rows ranks MONK‑2's configurations in the wrong order. The 85% is not a claimable result, because it comes from looking at test.
+- **The margin does not improve generalization.** On MONK‑2 it is slightly worse than the same widths without it (82.5–82.6 vs 84.4–85.0), and it costs about 10× the time (12–19 minutes per run). Its one gain is MONK‑1 `[15]` (99.3 vs 97.7, about 2 standard errors). It made *fitting* possible in Step 23, but that didn't turn into better *test* accuracy here.
+- **On noisy MONK‑3, capacity hurts.** Wide networks fit 97–98.5% of training rows, more than the ~95% that is clean, so they are memorizing noise, and test drops to 89–93%. The default `[8,4]` stays best (96.6%), and validation does prefer it.
+- **The escape budget helps MONK‑2 but not MONK‑3.** On MONK‑3, `max_stuck=50` costs about 2 points (96.6 → 94.7), plausibly for the same reason: more search, more noise fitted. Fitting harder is only good when the labels are clean.
+
+**Open:** more reliable model selection (k‑fold cross‑validation instead of one 25% holdout) is the obvious next step for MONK‑2. So is regularizing wide networks against noise (λ, or the Step 13 prune) for MONK‑3‑like data. Neither has been tested.
+
+---
+
 ## How This Compares to Standard (Real‑Valued) Backprop
 
 **Why real backprop is a single, cheap pass.** Differentiation is linear: the multivariate chain rule says a total derivative is a *sum* of path contributions. That linearity is what lets standard backprop cache one local Jacobian per layer during the forward pass, then compose them backward with a single matrix multiply per layer — never touching the raw data again. Cost stays proportional to network size, `O(depth × width²)`, same order as the forward pass.

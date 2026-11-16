@@ -1,5 +1,5 @@
 """
-test.py — Nine investigations, each producing numbers to fold back into the README:
+test.py — Ten investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -13,6 +13,7 @@ test.py — Nine investigations, each producing numbers to fold back into the RE
   7. Neutral moves: isolating why λ > 0 helps the search.
   8. Sparse initialization: are sparse networks easier to search?
   9. Does sparse initialization hurt the toy benchmarks?
+ 10. MONK's with the configuration chosen on a validation split.
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -578,6 +579,88 @@ def run_sparse_toy_section(n_fit=40, gen_seeds=range(200, 220)):
     print()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 10. MONK's with configuration chosen on a validation split
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Ordered cheapest/simplest first: ties in validation accuracy go to the
+# earlier entry. All use the current defaults (sparse init, λ=0).
+VAL_CONFIGS = {
+    "[8,4]":                 ([8, 4], {}),
+    "[8,4] stuck50":         ([8, 4], {"max_stuck": 50, "max_steps": 3000}),
+    "[15] stuck50":          ([15],   {"max_stuck": 50, "max_steps": 3000}),
+    "[20] stuck50":          ([20],   {"max_stuck": 50, "max_steps": 3000}),
+    "[15] stuck50 margin":   ([15],   {"max_stuck": 50, "max_steps": 3000, "margin": True}),
+    "[20] stuck50 margin":   ([20],   {"max_stuck": 50, "max_steps": 3000, "margin": True}),
+}
+
+
+def _val_split(train_data, seed, frac=0.75):
+    rows = list(train_data.items())
+    random.Random(1000 + seed).shuffle(rows)
+    cut = int(len(rows) * frac)
+    return dict(rows[:cut]), dict(rows[cut:])
+
+
+def _val_job(job):
+    """phase 'val': train on the fit part, score on validation.
+    phase 'full': train on the whole official training set, score on test."""
+    problem, seed, cfg, phase = job
+    train_data, test_data = load_monks(problem)
+    if phase == "val":
+        train_data, test_data = _val_split(train_data, seed)
+    widths, kw = VAL_CONFIGS[cfg]
+    t0 = time.perf_counter()
+    net = train_with_restarts(17, widths, train_data, n_restarts=3,
+                              verbose=False, seed=seed, **kw)
+    tr, te = evaluate(net, train_data, test_data, verbose=False)
+    return problem, seed, cfg, phase, tr, te, time.perf_counter() - t0
+
+
+def _mean_se(xs):
+    m = sum(xs) / len(xs)
+    se = ((sum((x - m) ** 2 for x in xs) / (len(xs) - 1)) ** 0.5 / len(xs) ** 0.5
+          if len(xs) > 1 else 0.0)
+    return m, se
+
+
+def run_validation_section(seeds=range(10)):
+    print("=" * 78)
+    print("10. MONK'S WITH CONFIGURATION CHOSEN ON A VALIDATION SPLIT")
+    print("=" * 78)
+    cfgs = list(VAL_CONFIGS)
+    jobs = [(p, s, c, ph) for p in (1, 2, 3) for s in seeds for c in cfgs
+            for ph in ("val", "full")]
+    res = _parallel_map(_val_job, jobs)
+    by = {(p, s, c, ph): (tr, te, dt) for p, s, c, ph, tr, te, dt in res}
+    for p in (1, 2, 3):
+        train_data, test_data = load_monks(p)
+        tree = evaluate(DecisionTree(train_data), train_data, test_data, verbose=False)[1]
+        nn = evaluate(NearestNeighbour(train_data), train_data, test_data, verbose=False)[1]
+        chosen, tests = [], []
+        for s in seeds:
+            best = max(cfgs, key=lambda c: (by[(p, s, c, "val")][1], -cfgs.index(c)))
+            chosen.append(best)
+            tests.append(by[(p, s, best, "full")][1])
+        m, se = _mean_se(tests)
+        print(f"  MONK-{p}: decision tree {100*tree:.1f}%, nearest neighbour {100*nn:.1f}%")
+        print(f"    BoolNet, config chosen on validation:  test {100*m:5.1f}% ± {100*se:.1f}"
+              f"   (per seed: {', '.join(f'{100*t:.0f}' for t in tests)})")
+        counts = {c: chosen.count(c) for c in cfgs if chosen.count(c)}
+        print(f"    chosen: {counts}")
+        print(f"    for reference only (NOT used for selection) — each config fixed:")
+        for c in cfgs:
+            vals = [by[(p, s, c, "val")][1] for s in seeds]
+            tes = [by[(p, s, c, "full")][1] for s in seeds]
+            trs = [by[(p, s, c, "full")][0] for s in seeds]
+            dts = [by[(p, s, c, "full")][2] for s in seeds]
+            vm, _ = _mean_se(vals)
+            tm, tse = _mean_se(tes)
+            print(f"      {c:22s} val {100*vm:5.1f}%   train {100*sum(trs)/len(trs):5.1f}%   "
+                  f"test {100*tm:5.1f}% ± {100*tse:.1f}   {sum(dts)/len(dts):6.1f}s/run")
+    print()
+
+
 if __name__ == "__main__":
     run_convergence_section()
     run_complexity_section()
@@ -588,3 +671,4 @@ if __name__ == "__main__":
     run_neutral_section()
     run_sparse_init_section()
     run_sparse_toy_section()
+    run_validation_section()
