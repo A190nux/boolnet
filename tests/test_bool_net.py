@@ -126,6 +126,131 @@ class TestBackwardExactness(unittest.TestCase):
         self.assertEqual(weights_fingerprint(net), before)
 
 
+def set_weights(net, Ws, out_w):
+    for layer, W in zip(net.layers, Ws):
+        for i in range(layer.input_width):
+            for j in range(layer.output_width):
+                layer.W[i][j] = W[i][j]
+    net.out_w = list(out_w)
+
+
+class TestOnePassChainRule(unittest.TestCase):
+    """backward_packed_onepass(): the first-order Boolean chain rule."""
+
+    def test_single_layer_is_exact(self):
+        # No hidden layer boundary, so nothing is ever composed.
+        rng = random.Random(77)
+        for n, widths in [(2, [3]), (3, [4]), (5, [6])]:
+            pd = PackedData({x: 0 for x in all_inputs(n)})
+            for _ in range(15):
+                net = random_net(rng, n, widths)
+                for combine in ("xor", "or"):
+                    self.assertEqual(net.backward_packed_onepass(pd, combine=combine),
+                                     net.backward_packed(pd))
+
+    def test_last_layer_and_output_always_exact(self):
+        rng = random.Random(78)
+        for n, widths in [(3, [4, 4]), (4, [6, 2, 3])]:
+            pd = PackedData({x: 0 for x in all_inputs(n)})
+            last = len(widths) - 1
+            for _ in range(15):
+                net = random_net(rng, n, widths)
+                exact = net.backward_packed(pd)
+                one = net.backward_packed_onepass(pd)
+                for wid in net.all_weight_ids():
+                    if wid[0] == 'out' or wid[1] == last:
+                        self.assertEqual(one.get(wid, 0), exact.get(wid, 0))
+
+    def test_exact_wherever_no_flip_reaches_two_neurons(self):
+        # On a row where no hidden signal's flip changes two neurons of the
+        # next layer at once, there are no cross terms: the chain rule must
+        # match the exact (re-simulating) backward pass on that row, for
+        # every hidden sensitivity and every weight. Where some flip does
+        # reach two neurons, XOR and OR may only differ if ≥2 of them are
+        # sensitive (sreach2).
+        rng = random.Random(79)
+        rows_clean = 0
+        for n, widths in [(2, [4, 4]), (3, [5, 3]), (3, [3, 3, 3]), (4, [6, 2, 3])]:
+            pd = PackedData({x: 0 for x in all_inputs(n)})
+            for _ in range(20):
+                net = random_net(rng, n, widths)
+                if net.has_contradiction():
+                    continue
+                trace, trace_or = [], []
+                one = net.backward_packed_onepass(pd, trace=trace)
+                net.backward_packed_onepass(pd, combine="or", trace=trace_or)
+                exact = net.backward_packed(pd)
+                sens_exact = net.hidden_sensitivity_exact(pd)
+                dirty = 0
+                for t in trace:
+                    for r2 in t['reach2']:
+                        dirty |= r2
+                clean = pd.full & ~dirty
+                rows_clean += clean.bit_count()
+                for t in trace:
+                    for p, s in enumerate(t['sens']):
+                        self.assertEqual(s & clean, sens_exact[t['layer']][p] & clean)
+                for wid in net.all_weight_ids():
+                    self.assertEqual(one.get(wid, 0) & clean, exact.get(wid, 0) & clean)
+                # Last boundary: XOR and OR agree wherever < 2 sensitive reached.
+                t, t_or = trace[0], trace_or[0]
+                for p in range(len(t['sens'])):
+                    agree = pd.full & ~t['sreach2'][p]
+                    self.assertEqual(t['sens'][p] & agree, t_or['sens'][p] & agree)
+                    # Where they differ, OR is right: two last-layer neurons
+                    # are only both sensitive when the output OR is 0 (all
+                    # neurons 0), so turning both on does flip the output.
+                    s2 = t['sreach2'][p]
+                    exact_p = sens_exact[t['layer']][p]
+                    self.assertEqual(t_or['sens'][p] & s2, exact_p & s2)
+        self.assertGreater(rows_clean, 50)        # 79 of 388 rows
+
+    def test_reconvergent_fanout_counterexample(self):
+        # out = (h0 ∧ h1) ∨ (¬h0 ∧ h1) = h1, with h0 = x0, h1 = x1.
+        # Flipping h0 swaps which branch is on, so out never depends on h0,
+        # but on rows with x1 = 1 the flip reaches both neurons and the
+        # chain rule reports a sensitive path: a first-order error.
+        net = BooleanNetwork(2, [2, 2], seed=0)
+        set_weights(net, [
+            [[1, 0], [0, 1], [0, 0], [0, 0]],      # h0 = x0, h1 = x1
+            [[1, 0], [1, 1], [0, 1], [0, 0]],      # n0 = h0∧h1, n1 = ¬h0∧h1
+        ], [1, 1])
+        pd = PackedData({x: x[1] for x in all_inputs(2)})
+        self.assertEqual(net.forward_packed(pd), pd.y_mask)
+        trace = []
+        one = net.backward_packed_onepass(pd, trace=trace)
+        exact = net.backward_packed(pd)
+        x1_rows = sum(1 << r for r, x in enumerate(pd.rows) if x[1])
+        self.assertEqual(net.hidden_sensitivity_exact(pd)[0][0], 0)
+        self.assertEqual(trace[0]['sens'][0], x1_rows)        # wrong on x1=1
+        self.assertEqual(trace[0]['reach2'][0], x1_rows)      # ...and only there
+        self.assertNotIn(('layer', 0, 0, 0), exact)
+        self.assertTrue(one.get(('layer', 0, 0, 0), 0))
+
+    def test_xor_and_or_each_fail_where_the_other_is_right(self):
+        # Output 0, both neurons sensitive, one flip turns both on: the
+        # output does flip (OR right, XOR wrong). n0 = h0, n1 = h0∧h1,
+        # with h0 = x0, h1 = x1, row x = (0, 1).
+        net = BooleanNetwork(2, [2, 2], seed=0)
+        set_weights(net, [
+            [[1, 0], [0, 1], [0, 0], [0, 0]],
+            [[1, 1], [0, 1], [0, 0], [0, 0]],
+        ], [1, 1])
+        pd = PackedData({(0, 1): 0})
+        tx, to = [], []
+        net.backward_packed_onepass(pd, combine="xor", trace=tx)
+        net.backward_packed_onepass(pd, combine="or", trace=to)
+        self.assertEqual(net.hidden_sensitivity_exact(pd)[0][0], 1)
+        self.assertEqual(to[0]['sens'][0], 1)
+        self.assertEqual(tx[0]['sens'][0], 0)
+
+    def test_onepass_does_not_mutate_net(self):
+        net = BooleanNetwork(3, [4, 4], seed=7)
+        before = weights_fingerprint(net)
+        net.backward_packed_onepass(PackedData({x: 0 for x in all_inputs(3)}))
+        self.assertEqual(weights_fingerprint(net), before)
+
+
 class TestBitPacking(unittest.TestCase):
     """forward_packed / compute_loss must agree with per-row forward()."""
 

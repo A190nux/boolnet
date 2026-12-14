@@ -1,5 +1,5 @@
 """
-test.py — Eleven investigations, each producing numbers to fold back into the README:
+test.py — Twelve investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -15,6 +15,7 @@ test.py — Eleven investigations, each producing numbers to fold back into the 
   9. Does sparse initialization hurt the toy benchmarks?
  10. MONK's with the configuration chosen on a validation split.
  11. MONK's with the configuration chosen by 5-fold cross-validation.
+ 12. The one-pass Boolean chain rule vs the exact backward pass, during training.
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -723,6 +724,270 @@ def run_cv_section(seeds=range(10), k=5):
     print()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 12. The one-pass Boolean chain rule vs the exact backward pass, in training
+# ─────────────────────────────────────────────────────────────────────────────
+
+from bool_net import _score_single_flip
+
+# (name, n_inputs, train/test loader, widths, train() kwargs)
+def _toy(fn, n, frac):
+    return lambda: make_dataset(n, fn, frac) if frac < 1 else (
+        {x: fn(x) for x in all_inputs(n)}, {})
+
+CHAIN_CASES = [
+    ("Parity n=3 [6,4]",      3, _toy(parity, 3, 1.0),        [6, 4],    {}),
+    ("Parity n=4 [4,4]",      4, _toy(parity, 4, 1.0),        [4, 4],    {}),
+    ("Majority n=5 50% [8,4]", 5, _toy(majority, 5, 0.5),     [8, 4],    {}),
+    ("MONK-1 [8,4] stuck50",  17, lambda: load_monks(1),      [8, 4],    {"max_stuck": 50}),
+    ("MONK-2 [8,4] stuck50",  17, lambda: load_monks(2),      [8, 4],    {"max_stuck": 50}),
+    ("MONK-3 [8,4] stuck50",  17, lambda: load_monks(3),      [8, 4],    {"max_stuck": 50}),
+    ("Parity n=4 [4,4,4]",    4, _toy(parity, 4, 1.0),        [4, 4, 4], {}),
+    ("MONK-2 [8,4,4] stuck50", 17, lambda: load_monks(2),     [8, 4, 4], {"max_stuck": 50}),
+]
+
+CHAIN_COUNTERS = [
+    "steps",                  # training steps that ran the backward pass
+    "sig_rows",               # (hidden signal, error row) pairs examined
+    "reach1", "reach2",       # ... whose flip changes ≥1 / ≥2 next-layer neurons
+    "sreach2",                # ... ≥2 neurons that are themselves sensitive
+    "sens1",                  # ... whose exact sensitivity is 1
+    "x_fp", "x_fn",           # XOR chain rule: sensitivity wrong (says 1 / says 0)
+    "o_fp", "o_fn",           # OR  chain rule: same
+    "x_bad_clean",            # XOR wrong on a row with no ≥2-reach anywhere (must be 0)
+    "sig_steps", "sig_flagged",   # (step, hidden signal): any error row with reach≥2?
+    "w_bits",                 # (weight, error row) pairs with exact derivative 1
+    "wx_fp", "wx_fn", "wo_fp", "wo_fn",   # weight-derivative bits wrong
+    "x_set_diff", "o_set_diff",   # steps where the candidate SET differs
+    "x_pick_diff", "o_pick_diff", # steps where the flip train() would pick differs
+    "x_miss", "o_miss",       # ... because the rule found no improving flip at all
+    "x_worse", "o_worse",     # ... and picked a strictly lower-scoring flip
+    "cand_exact", "cand_x", "cand_o",   # candidates scored (cost of the step)
+]
+
+
+def _pick(net, masks, objective, current):
+    """The flip step 1 of train() would make given these derivative masks
+    (same ordering and tie-breaks; candidates scored exactly)."""
+    votes = {wid: m.bit_count() for wid, m in
+             sorted(masks.items(), key=lambda kv: (kv[1] & -kv[1]))}
+    cands = sorted((w for w in votes if net.is_safe_flip(w)),
+                   key=votes.get, reverse=True)
+    best, best_score = None, 0
+    for w in cands:
+        sc = _score_single_flip(net, objective, w, current)
+        if sc > best_score:
+            best, best_score = w, sc
+    return best, best_score, len(cands)
+
+
+def _shadow(net, packed, stats):
+    """Wrap net.backward_packed so every training-step call (on the training
+    data) also runs the one-pass chain rule and records how it compares.
+    The exact result is what training uses, so the trajectory is unchanged."""
+    exact_fn = net.backward_packed
+    objective = Objective(packed)
+
+    def wrapped(pd, rows=None):
+        exact = exact_fn(pd, rows)
+        if pd is not packed or rows is None:   # pair pre-filter: pass through
+            return exact
+        tx, to = [], []
+        one_x = net.backward_packed_onepass(pd, rows, "xor", tx)
+        one_o = net.backward_packed_onepass(pd, rows, "or", to)
+        sens = net.hidden_sensitivity_exact(pd)
+        st = stats
+        st["steps"] += 1
+        dirty = 0
+        for t in tx:
+            for r2 in t["reach2"]:
+                dirty |= r2
+        for t, t_or in zip(tx, to):
+            for p, sx in enumerate(t["sens"]):
+                e = sens[t["layer"]][p] & rows
+                sx &= rows
+                so = t_or["sens"][p] & rows
+                st["sig_rows"] += rows.bit_count()
+                st["sig_steps"] += 1
+                st["sig_flagged"] += bool(t["reach2"][p] & rows)
+                st["reach1"] += (t["reach1"][p] & rows).bit_count()
+                st["reach2"] += (t["reach2"][p] & rows).bit_count()
+                st["sreach2"] += (t["sreach2"][p] & rows).bit_count()
+                st["sens1"] += e.bit_count()
+                st["x_fp"] += (sx & ~e).bit_count()
+                st["x_fn"] += (e & ~sx).bit_count()
+                st["o_fp"] += (so & ~e).bit_count()
+                st["o_fn"] += (e & ~so).bit_count()
+                st["x_bad_clean"] += ((sx ^ e) & ~dirty).bit_count()
+        for wid in net.all_weight_ids():
+            e = exact.get(wid, 0)
+            x = one_x.get(wid, 0)
+            o = one_o.get(wid, 0)
+            st["w_bits"] += e.bit_count()
+            st["wx_fp"] += (x & ~e).bit_count()
+            st["wx_fn"] += (e & ~x).bit_count()
+            st["wo_fp"] += (o & ~e).bit_count()
+            st["wo_fn"] += (e & ~o).bit_count()
+        current = objective(net)
+        pe, se, ne = _pick(net, exact, objective, current)
+        st["cand_exact"] += ne
+        for tag, one in (("x", one_x), ("o", one_o)):
+            st[f"{tag}_set_diff"] += set(one) != set(exact)
+            p1, s1, n1 = _pick(net, one, objective, current)
+            st[f"cand_{tag}"] += n1
+            if p1 != pe:
+                st[f"{tag}_pick_diff"] += 1
+                st[f"{tag}_miss"] += p1 is None and pe is not None
+                st[f"{tag}_worse"] += s1 < se
+        return exact
+
+    net.backward_packed = wrapped
+
+
+def _chain_shadow_job(job):
+    case_i, seed = job
+    name, n, load, widths, kw = CHAIN_CASES[case_i]
+    train_data, _ = load()
+    packed = PackedData(train_data)
+    stats = dict.fromkeys(CHAIN_COUNTERS, 0)
+    net = BooleanNetwork(n, widths, seed=seed)
+    _shadow(net, packed, stats)
+    train(net, packed, verbose=False, seed=seed, **kw)
+    return case_i, stats
+
+
+def _chain_drive_job(job):
+    """Train with the derivative masks from `rule` ('exact', 'xor', 'or') —
+    every backward call, including the pair pre-filter's. Candidates are
+    still scored exactly, so a wrong derivative can only waste a check or
+    miss a candidate, never cause a bad update."""
+    case_i, seed, rule = job
+    name, n, load, widths, kw = CHAIN_CASES[case_i]
+    train_data, test_data = load()
+    packed = PackedData(train_data)
+    net = BooleanNetwork(n, widths, seed=seed)
+    if rule != "exact":
+        net.backward_packed = (lambda pd, rows=None:
+                               net.backward_packed_onepass(pd, rows, rule))
+    t0 = time.perf_counter()
+    train(net, packed, verbose=False, seed=seed, **kw)
+    dt = time.perf_counter() - t0
+    tr = 1 - compute_loss(net, packed) / len(packed)
+    te = (1 - compute_loss(net, test_data) / len(test_data)) if test_data else None
+    return case_i, seed, rule, tr, te, dt, repr(net.get_state())
+
+
+def _pct(a, b):
+    return f"{100 * a / b:5.1f}%" if b else "   —  "
+
+
+def run_chain_rule_section(seeds=range(20)):
+    print("=" * 78)
+    print("12. THE ONE-PASS BOOLEAN CHAIN RULE vs THE EXACT BACKWARD PASS")
+    print("=" * 78)
+    jobs = [(c, s) for c in range(len(CHAIN_CASES)) for s in seeds]
+    res = _parallel_map(_chain_shadow_job, jobs, label="shadowed runs")
+    agg = [dict.fromkeys(CHAIN_COUNTERS, 0) for _ in CHAIN_CASES]
+    for c, st in res:
+        for k, v in st.items():
+            agg[c][k] += v
+    print("  A. Shadowing: training follows the exact backward pass; at every step")
+    print("     the chain rule is run on the same error rows and compared.")
+    print("     Hidden-signal sensitivities, per (signal, error row):")
+    print(f"    {'case':24s} {'steps':>6s} {'reach≥1':>8s} {'reach≥2':>8s} {'sens≥2':>7s}"
+          f" {'XOR wrong':>10s} {'(fp/fn)':>13s} {'OR wrong':>9s} {'(fp/fn)':>13s} {'resim':>6s}")
+    tot = dict.fromkeys(CHAIN_COUNTERS, 0)
+    for c, (name, *_ ) in enumerate(CHAIN_CASES):
+        a = agg[c]
+        for k in tot:
+            tot[k] += a[k]
+        assert a["x_bad_clean"] == 0, "chain rule wrong on a row with no fan-out"
+    for name, a in [(n_, agg[c]) for c, (n_, *_ ) in enumerate(CHAIN_CASES)] + [("all cases pooled", tot)]:
+        r1 = a["reach1"]
+        print(f"    {name:24s} {a['steps']:6d} {_pct(r1, a['sig_rows']):>8s}"
+              f" {_pct(a['reach2'], r1):>8s} {_pct(a['sreach2'], r1):>7s}"
+              f" {_pct(a['x_fp'] + a['x_fn'], r1):>10s}"
+              f"  ({a['x_fp']:5d}/{a['x_fn']:5d}) {_pct(a['o_fp'] + a['o_fn'], r1):>9s}"
+              f"  ({a['o_fp']:5d}/{a['o_fn']:5d}) {_pct(a['sig_flagged'], a['sig_steps']):>6s}")
+    print("     reach≥1 = flip of the hidden signal changes ≥1 neuron of the next layer")
+    print("     (% of all pairs; only these can have a nonzero derivative). Every other")
+    print("     column is a % of the reach≥1 pairs: reach≥2 = it changes ≥2 neurons at")
+    print("     once (fan-out that reconverges at the output); sens≥2 = ≥2 of them are")
+    print("     sensitive; wrong = chain rule ≠ exact. Rows with no reach≥2 anywhere:")
+    print(f"     chain rule wrong on {tot['x_bad_clean']} of them (theory: always exact).")
+    print("     resim = % of (step, hidden signal) with ≥1 error row where reach≥2: the")
+    print("     signals a bit-packed exact hybrid would still have to re-simulate.")
+    print()
+    print("     Weight derivatives and the step's decision:")
+    print(f"    {'case':24s} {'∂ bits':>8s} {'XOR ∂ wrong':>12s} {'OR ∂ wrong':>11s}"
+          f" {'XOR pick≠':>10s} {'(miss/worse)':>12s} {'OR pick≠':>9s} {'(miss/worse)':>12s}"
+          f" {'scored ex/XOR/OR':>18s}")
+    for name, a in [(n_, agg[c]) for c, (n_, *_ ) in enumerate(CHAIN_CASES)] + [("all cases pooled", tot)]:
+        wb = a["w_bits"]
+        print(f"    {name:24s} {wb:8d} {_pct(a['wx_fp'] + a['wx_fn'], wb):>12s}"
+              f" {_pct(a['wo_fp'] + a['wo_fn'], wb):>11s}"
+              f" {_pct(a['x_pick_diff'], a['steps']):>10s} ({a['x_miss']:3d}/{a['x_worse']:3d})"
+              f"  {_pct(a['o_pick_diff'], a['steps']):>9s} ({a['o_miss']:3d}/{a['o_worse']:3d})"
+              f"  {a['cand_exact']:6d}/{a['cand_x']:5d}/{a['cand_o']:5d}")
+    print("     ∂ wrong = weight-derivative bits that differ, as % of exact 1-bits;")
+    print("     pick≠ = steps where train() would flip a different weight (miss: the")
+    print("     rule found no improving flip while exact did; worse: it picked a")
+    print("     strictly lower-scoring one); scored = candidates evaluated in total.")
+    print()
+
+    print("  B. Driving: train with each rule's derivatives (exact scoring unchanged).")
+    jobs = [(c, s, r) for c in range(len(CHAIN_CASES)) for s in seeds
+            for r in ("exact", "xor", "or")]
+    res = _parallel_map(_chain_drive_job, jobs, label="driven runs")
+    by = {}
+    for c, s, r, tr, te, dt, w in res:
+        by.setdefault((c, r), []).append((s, tr, te, dt, w))
+    print(f"    {'case':24s} {'rule':6s} {'fit (train=100%)':>16s} {'train':>7s}"
+          f" {'test':>14s} {'s/run':>7s} {'same final net as exact':>24s}")
+    for c, (name, *_ ) in enumerate(CHAIN_CASES):
+        ex = {s: w for s, *_, w in by[(c, "exact")]}
+        for r in ("exact", "xor", "or"):
+            rows = by[(c, r)]
+            fit = sum(tr == 1 for _, tr, *_ in rows)
+            trm = sum(tr for _, tr, *_ in rows) / len(rows)
+            tes = [te for _, _, te, *_ in rows if te is not None]
+            if tes:
+                m, se = _mean_se(tes)
+                test = f"{100*m:5.1f}% ± {100*se:3.1f}"
+            else:
+                test = "—"
+            dt = sum(d for *_, d, _ in rows) / len(rows)
+            same = sum(w == ex[s] for s, *_, w in rows)
+            print(f"    {name if r == 'exact' else '':24s} {r:6s} {fit:7d}/{len(rows):<8d}"
+                  f" {100*trm:6.1f}% {test:>14s} {dt:7.2f} {same:15d}/{len(rows)}")
+    print()
+
+    print("  C. Cost of one backward call (all 2^6 rows, width 8, density 0.15; per")
+    print("     depth, the first seed whose output and hidden sensitivities aren't")
+    print("     constant — random deep AND nets usually output a constant):")
+    pd = PackedData({x: parity(x) for x in all_inputs(6)})
+    print(f"    {'depth':>5s} {'seed':>5s} {'exact (ms)':>11s} {'one-pass (ms)':>14s} {'ratio':>6s}")
+    for depth in (2, 3, 4, 6, 8):
+        for seed in range(1000):
+            net = BooleanNetwork(6, [8] * depth, seed=seed, density=0.15)
+            out = net.forward_packed(pd)
+            if out in (0, pd.full):
+                continue
+            if any(m for row in net.hidden_sensitivity_exact(pd) for m in row):
+                break
+        reps = 50
+        t0 = time.perf_counter()
+        for _ in range(reps):
+            net.backward_packed(pd)
+        te_ = (time.perf_counter() - t0) / reps
+        t0 = time.perf_counter()
+        for _ in range(reps):
+            net.backward_packed_onepass(pd)
+        to_ = (time.perf_counter() - t0) / reps
+        print(f"    {depth:5d} {seed:5d} {1000*te_:11.2f} {1000*to_:14.2f} {te_/to_:5.1f}×")
+    print()
+
+
 if __name__ == "__main__":
     run_convergence_section()
     run_complexity_section()
@@ -735,3 +1000,4 @@ if __name__ == "__main__":
     run_sparse_toy_section()
     run_validation_section()
     run_cv_section()
+    run_chain_rule_section()

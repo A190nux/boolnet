@@ -33,6 +33,10 @@ Key ideas
     pass for every error row at once. Results are bit-for-bit identical to
     the per-row forward()/backward(), which are kept as the reference.
 5.  Regularization: optional `lam` penalizes active weights (README Step 13).
+6.  backward_packed_onepass() is the true one-pass Boolean chain rule (XOR
+    over paths, linear in depth). It is exact only where no hidden flip
+    reaches ≥2 neurons of the next layer, so training keeps using the exact
+    pass; README Step 26 measures how often the two disagree.
 """
 
 import random
@@ -566,6 +570,182 @@ class BooleanNetwork:
             if d:
                 derivs[('out', j)] = d
         return derivs
+
+    # ── One-pass Boolean chain rule (first-order, not always exact) ────────
+
+    def backward_packed_onepass(self, pd: PackedData, rows: int = None,
+                                combine: str = "xor", trace: list = None) -> dict:
+        """
+        Same interface and output format as backward_packed(), but the
+        sensitivity of a hidden signal is obtained by the Boolean chain rule
+        in ONE backward sweep instead of by re-simulating its flip:
+
+            sens_prev[p] = ⊕_j  sens[j] ∧ ∂h_j/∂p          (combine="xor")
+
+        where ∂h_j/∂p is the local derivative of AND-neuron j with respect to
+        signal p (it reads p as x or as ¬x — never both in a contradiction-
+        free net — so it is 1 iff j uses p and all of j's other required
+        inputs are 1). This is the chain rule over GF(2): the derivative of a
+        composition is the XOR, over all paths, of the AND of the local
+        derivatives along the path. It is the Boolean counterpart of
+        real-valued backprop, and costs about one forward pass: no layer
+        is ever re-simulated.
+
+        It drops the cross terms of the finite difference,
+            Δ(a ∧ b) = b·Δa ⊕ a·Δb ⊕ Δa·Δb,
+        so it is exact on every row where flipping each hidden signal flips
+        at most one neuron of the next layer (no reconvergent fan-out) and
+        may be wrong elsewhere. combine="or" is the rule from README Step 9
+        (OR over paths), kept for comparison.
+
+        Last-layer and output-gate derivatives do not depend on any
+        cross-layer composition, so they are always identical to
+        backward_packed()'s.
+
+        If `trace` is a list, one dict per layer boundary is appended (in
+        backward order) with key 'layer' = index of the layer whose outputs
+        the signals are, and per-signal row masks (all rows, not just `rows`):
+            'sens'   — the chain-rule sensitivity computed here,
+            'reach1' — rows where flipping the signal flips ≥ 1 neuron of
+                       the next layer,
+            'reach2' — rows where flipping the signal flips ≥ 2 neurons of
+                       the next layer (where a cross term can arise),
+            'sreach2'— rows where it flips ≥ 2 neurons that are themselves
+                       sensitive (the only rows where XOR and OR differ).
+        """
+        if combine not in ("xor", "or"):
+            raise ValueError(f"combine must be 'xor' or 'or', not {combine!r}")
+        full = pd.full
+        if rows is None:
+            rows = full
+        if pd.n_rows == 0 or rows == 0:
+            return {}
+        last = len(self.layers) - 1
+
+        aug_inputs, raw_outputs = [], []
+        h = pd.aug_masks
+        for k, layer in enumerate(self.layers):
+            aug_inputs.append(h)
+            W = layer.W
+            outs = []
+            for j in range(layer.output_width):
+                m = full
+                for i in range(layer.input_width):
+                    if W[i][j]:
+                        m &= h[i]
+                outs.append(m)
+            raw_outputs.append(outs)
+            h = outs if k == last else outs + [~m & full for m in outs]
+        h_last = raw_outputs[-1]
+        active = [h_last[j] if self.out_w[j] else 0 for j in range(len(h_last))]
+        one, two = 0, 0
+        for a in active:
+            two |= one & a
+            one |= a
+        not_out = ~one & full
+        sens = [((active[j] & ~two) | not_out) if self.out_w[j] else 0
+                for j in range(len(h_last))]
+
+        derivs = {}
+        for k in reversed(range(len(self.layers))):
+            layer = self.layers[k]
+            x_in = aug_inputs[k]
+            W = layer.W
+            n_in = layer.input_width
+            # others[j][i] = AND of neuron j's required inputs except i, for
+            # each required i (prefix/suffix ANDs: O(fan-in) per neuron).
+            others = []
+            for j in range(layer.output_width):
+                req = [i for i in range(n_in) if W[i][j]]
+                pre = [full]
+                for i in req:
+                    pre.append(pre[-1] & x_in[i])
+                suf = full
+                o = {}
+                for t in range(len(req) - 1, -1, -1):
+                    o[req[t]] = pre[t] & suf
+                    suf &= x_in[req[t]]
+                others.append(o)
+            # Weight derivatives: identical to backward_packed().
+            for i in range(n_in):
+                not_xi = ~x_in[i] & full & rows
+                if not not_xi:
+                    continue
+                for j in range(layer.output_width):
+                    s = sens[j] & not_xi
+                    if not s:
+                        continue
+                    m = others[j][i] if W[i][j] else raw_outputs[k][j]
+                    d = s & m
+                    if d:
+                        derivs[('layer', k, i, j)] = d
+            if k > 0:
+                m_prev = self.layer_widths[k - 1]
+                new_sens = [0] * m_prev
+                r1, r2 = [0] * m_prev, [0] * m_prev     # reach ≥1, ≥2
+                s1, s2 = [0] * m_prev, [0] * m_prev     # sensitive reach
+                for j in range(layer.output_width):
+                    for i, loc in others[j].items():
+                        p = i % m_prev
+                        r2[p] |= r1[p] & loc
+                        r1[p] |= loc
+                        c = sens[j] & loc
+                        s2[p] |= s1[p] & c
+                        s1[p] |= c
+                        if combine == "xor":
+                            new_sens[p] ^= c
+                        else:
+                            new_sens[p] |= c
+                if trace is not None:
+                    trace.append({'layer': k - 1, 'sens': new_sens,
+                                  'reach1': r1, 'reach2': r2, 'sreach2': s2})
+                sens = new_sens
+
+        L = len(h_last)
+        for j in range(L):
+            others_out = 0
+            for j2 in range(L):
+                if j2 != j:
+                    others_out |= active[j2]
+            d = h_last[j] & ~others_out & rows
+            if d:
+                derivs[('out', j)] = d
+        return derivs
+
+    def hidden_sensitivity_exact(self, pd: PackedData) -> list:
+        """
+        Exact sensitivity of every hidden signal, by re-simulation (what
+        backward_packed() uses internally): result[k][p] is the row mask
+        where flipping layer k's output p flips the network output, for
+        k = 0 .. depth-2. Used to check the one-pass chain rule against.
+        """
+        full = pd.full
+        last = len(self.layers) - 1
+        h = pd.aug_masks
+        aug_inputs = []
+        for k, layer in enumerate(self.layers):
+            aug_inputs.append(h)
+            W = layer.W
+            outs = []
+            for j in range(layer.output_width):
+                m = full
+                for i in range(layer.input_width):
+                    if W[i][j]:
+                        m &= h[i]
+                outs.append(m)
+            h = outs if k == last else outs + [~m & full for m in outs]
+        final_out = self._forward_packed_from(0, pd.aug_masks, full) if pd.n_rows else 0
+        result = []
+        for k in range(1, len(self.layers)):
+            m_prev = self.layer_widths[k - 1]
+            row = []
+            for p in range(m_prev):
+                mod = list(aug_inputs[k])
+                mod[p] ^= full
+                mod[p + m_prev] ^= full
+                row.append(self._forward_packed_from(k, mod, full) ^ final_out)
+            result.append(row)
+        return result
 
     # ── Weight enumeration (used by fallback strategies) ────────────────────
 

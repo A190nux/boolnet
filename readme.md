@@ -59,6 +59,8 @@ The logical AND replaces the multiplication of real gradients. In words: *the ou
 
 This chain rule lets us propagate sensitivity signals backward through the network in a single pass, exactly like standard backpropagation — but using pure logic instead of calculus.
 
+*Caveat, measured in Step 26:* along a single path the rule is exact, but when one signal reaches the output by several paths at once, the paths must be combined, and no single combination is always right. XOR over paths (the GF(2) linear rule) is exact only when no flip changes two or more downstream neurons at once. In these networks about 1 in 6 effective flips does, so the exact backward pass re‑simulates instead (Step 11), and `backward_packed_onepass()` keeps the true one‑pass rule for comparison.
+
 ---
 
 ## Progress: What We Built, Step by Step
@@ -891,6 +893,83 @@ What this shows:
 - **MONK‑2's remaining gap is real, not a selection artifact.** With fresh training seeds the wide networks score 82.5–83.2% on test, not Step 24's 85.0%; part of that was seed luck. Even the best *fixed* configuration trails the decision tree by 3–4 points. "Exactly two of six" is a counting concept, the same weakness as majority (Step 15). The search can now *fit* it (Step 23), but generalizing it from 169 rows favors the tree's bias.
 - **Final standing on the MONK's problems**, with selection done properly: BoolNet beats the decision tree on **MONK‑1 (98.1 vs 92.6)** and **noisy MONK‑3 (96.9 vs 89.8)**, and trails it on **MONK‑2 (82.5 vs 86.6)**. It beats nearest neighbour on all three (83.8 / 72.2 / 87.5).
 
+
+### Step 26 — The one‑pass Boolean chain rule, measured: what it is and when it is exact
+
+Since Step 11 the backward pass has been exact but is not really backprop. For every hidden signal it flips the signal and re‑simulates everything downstream, which costs one forward pass per signal instead of one backward pass for all of them. This step builds the real thing, a single backward sweep, and measures it against the exact pass during actual training.
+
+**The rule.** Real backprop's single pass comes from linearity. A Boolean flip is a finite change, and for an AND gate
+
+```
+Δ(a ∧ b)  =  b·Δa  ⊕  a·Δb  ⊕  Δa·Δb
+```
+
+The first two terms are linear and can be run backward. The cross term `Δa·Δb` cannot: it appears when two inputs of one gate change at the same time. Dropping it gives the chain rule over GF(2): **∂f/∂p = XOR over every path p → output of the AND of the local derivatives along that path.** In this network, a hidden signal's sensitivity becomes
+
+```
+sens_prev[p]  =  ⊕_j  sens[j] ∧ ∂h_j/∂p
+```
+
+where `∂h_j/∂p` is 1 when neuron `j` reads `p` (as `p` or `¬p`) and all of its other required inputs are 1. `BooleanNetwork.backward_packed_onepass()` implements this. It never re‑simulates, so its cost grows linearly with depth, like real backprop. `combine="or"` gives Step 9's original rule (OR over paths) for comparison.
+
+**When it is exact.** The rule is exact on every row where no hidden signal's flip changes two or more neurons of the next layer at once; there the cross terms are all zero. This was checked against the exact pass: in the training runs below it was wrong on 0 such rows, and a unit test checks it on random networks. When a flip does reach two neurons, the paths reconverge, at the latest at the output OR, and the rule can be wrong in either direction. Two hand‑built networks in the tests show each case:
+
+- `out = (h∧a) ∨ (¬h∧b)` with `a = b = 1`: flipping `h` swaps which branch is on, so the output doesn't change, but the rule reports 1. Both XOR and OR get this wrong. It is what complement augmentation produces whenever a neuron uses `h` and another uses `¬h`.
+- Output 0 and a flip that turns two neurons on at once: the output does flip. OR says 1 (right); XOR cancels the two paths and says 0 (wrong).
+
+**The measurement** (`test.py` section 12; 20 seeds per case; one `train()` run per seed, default sparse init). In part A, training follows the exact backward pass as usual. At every step the one‑pass rules are run on the same error rows and compared, so the trajectory is unchanged. The unit is a (hidden signal, error row) pair, counting only pairs whose flip changes at least one next‑layer neuron, since only these can have a nonzero derivative (44% of all pairs).
+
+```
+                          reach≥2   ≥2 sensitive   sensitivity wrong   ∂w bits wrong   step's pick differs
+                                                     XOR      OR        XOR     OR       XOR      OR
+Parity n=3 [6,4]           20.4%       2.3%          6.7%    4.6%       6.4%   5.1%      1.5%    1.3%
+Parity n=4 [4,4]           20.9%       1.7%          8.2%    6.6%       6.4%   5.4%      0.6%    0.5%
+Majority n=5 50% [8,4]     14.2%       3.3%          7.7%    4.7%       4.9%   3.4%      0.9%    0.7%
+MONK-1 [8,4] stuck50        9.4%       2.2%          5.7%    3.7%       3.2%   2.6%      0.6%    0.2%
+MONK-2 [8,4] stuck50        7.6%       2.2%          4.8%    2.7%       3.6%   1.7%      0.5%    0.3%
+MONK-3 [8,4] stuck50       10.9%       1.4%          6.0%    4.8%       4.7%   4.2%      0.8%    0.2%
+Parity n=4 [4,4,4]         29.9%       5.3%         14.8%   10.1%      11.7%   8.8%      3.7%    1.9%
+MONK-2 [8,4,4] stuck50     20.5%       5.2%         12.6%    5.7%      14.2%   7.2%      4.6%    1.9%
+all pooled (51,713 steps)  15.8%       3.8%          9.5%    4.9%       8.6%   4.7%      1.7%    0.8%
+```
+
+(The test.py table also has a *resim* column, used in the conclusion.) Column definitions: *reach≥2* means the flip changes two or more next‑layer neurons at once. *≥2 sensitive* means at least two of those neurons are themselves sensitive, and only there can XOR and OR differ. *∂w bits wrong* is weight‑derivative bits that differ, as a percentage of the exact 1‑bits. *Step's pick differs* is the fraction of steps where `train()` would have flipped a different weight given that rule's candidates, with every candidate still scored exactly.
+
+In part B, each rule drives training: every backward call, including the pair pre‑filter's, uses it. Candidates are still scored by the true loss, so a wrong derivative can waste a check or miss a candidate but never cause a bad update. Same seeds and initial networks for all three:
+
+```
+                          final train acc.          test acc. (± s.e.)                  same final net
+                          exact   XOR     OR        exact        XOR          OR        as exact (XOR/OR)
+Parity n=4 [4,4]          89.7%   88.4%   90.6%     —            —            —         9/20, 10/20
+Majority n=5 50% [8,4]    97.2%   96.2%   96.2%     60.9 ± 1.4   61.3 ± 1.6   61.9 ± 1.7  13/20, 14/20
+MONK-1 [8,4] stuck50      95.1%   94.3%   94.7%     92.5 ± 1.3   91.3 ± 1.6   91.5 ± 1.6  10/20, 12/20
+MONK-2 [8,4] stuck50      80.2%   80.6%   80.7%     70.9 ± 1.0   70.9 ± 1.1   70.9 ± 1.1   8/20,  9/20
+MONK-3 [8,4] stuck50      95.4%   95.1%   95.3%     96.7 ± 0.2   96.4 ± 0.3   96.5 ± 0.3   9/20, 12/20
+Parity n=4 [4,4,4]        76.6%   77.8%   80.3%     —            —            —         3/20,  4/20
+MONK-2 [8,4,4] stuck50    82.4%   77.6%   80.0%     73.4 ± 1.2   69.6 ± 1.0   71.7 ± 1.0   1/20,  1/20
+```
+
+For MONK‑2 `[8,4,4]`, the paired difference against exact (same seed) is −3.8 ± 0.9 test points for XOR and −1.7 ± 1.3 for OR.
+
+Part C is the cost of one backward call: 64 rows, width 8, one non‑constant network per depth.
+
+```
+depth          2      3      4      6      8
+exact (ms)    0.08   0.16   0.28   0.57   1.05
+one-pass (ms) 0.06   0.08   0.11   0.15   0.17
+ratio         1.2×   1.8×   2.6×   3.9×   6.3×
+```
+
+What this shows:
+
+- **Fan‑out is common.** In about 1 of 6 cases where a hidden flip does anything, it changes two or more downstream neurons at once (7.6–30% depending on the problem; more in parity and in deeper networks). So the cross terms are not a corner case. The chain rule's derivatives are wrong on 5–10% of the bits that matter: 8.6% of weight‑derivative 1‑bits for XOR and 4.7% for OR, pooled.
+- **At depth 2, the errors almost never change what training does.** The flip `train()` picks differs in under 1% of steps. Those rare differences are enough to send about half the runs down a different trajectory, but final train and test accuracy are statistically the same as exact on every 2‑layer problem. At depth 2, "backprop proposes, exact scoring decides" works.
+- **At depth 3, it starts to cost accuracy.** Errors compound across boundaries: sensitivities are wrong on 12.6% of pairs on MONK‑2 `[8,4,4]`, and the pick differs in 4.6% of steps (XOR). Most of those are *misses*, steps where the rule found no improving flip when one existed, which wastes the escape budget. XOR loses 3.8 ± 0.9 test points against exact on MONK‑2 `[8,4,4]` (paired); OR loses 1.7 ± 1.3, within noise.
+- **OR combines paths better than XOR here, and it is provable at the last boundary.** I expected XOR, the algebraically linear rule, to be the better one. But at the last hidden boundary, two last‑layer neurons can both be sensitive only when the output OR is 0. Then every neuron is 0, so a flip that reaches two of them turns both on and does flip the output. OR is therefore always right exactly where it differs from XOR (a unit test checks this). In GF(2) terms, the output gate is an OR, and for `a = b = 0` its cross term `Δa·Δb` is exactly what XOR leaves out. The errors that remain for OR are mostly the `h`/`¬h` swap pattern above. Both rules make those, and that is what complement augmentation costs.
+- **The speed argument only matters where accuracy suffers.** One‑pass is 1.2× faster at depth 2, where the exact pass is already cheap, and 6× faster at depth 8. That is where errors compound the most.
+
+**Conclusion.** The Boolean chain rule is exact if and only if no flip reconverges, and in these networks about 1 in 6 effective flips does. So the one‑pass rule alone is not a replacement for the exact pass at the depths where it would pay off. The way forward is the exact hybrid: run the one‑pass sweep, and re‑simulate only the signals it flags as fanning out to two or more neurons. By induction from the last layer backward, the result is exact. This is *critical path tracing with stem analysis* from circuit testing, and the `reach2` masks that `backward_packed_onepass(trace=...)` already returns are exactly the flags it needs. Bit‑packed re‑simulation handles one signal across all rows at once, so the saving is per signal: a signal can be skipped only when none of the step's error rows flags it. Section 12 measures that too. Pooled, a hybrid would still re‑simulate **15% of (step, hidden signal) pairs**: 5–11% on the 2‑layer MONK's runs, 20% on parity `[4,4]`, and 22–34% at depth 3. That is about 7× less re‑simulation than now pooled (3× to 20× depending on the problem), with the same exact results.
+
 ---
 
 ## How This Compares to Standard (Real‑Valued) Backprop
@@ -950,6 +1029,10 @@ BooleanNetwork
   backward(x)                 → dict {weight_id: derivative} for all weights (one row)
   forward_packed(pd)          → output bitmask over every row of a PackedData at once
   backward_packed(pd, rows)   → dict {weight_id: row-mask of derivative=1} (all rows at once)
+  backward_packed_onepass(pd, rows, combine, trace)
+                              → same format, by the one-pass Boolean chain rule (Step 26):
+                                linear in depth, exact only where no flip fans out to ≥2 neurons
+  hidden_sensitivity_exact(pd) → exact per-signal sensitivity of every hidden layer (re-simulation)
   _output_sensitivity(h_last) → which last‑layer neurons affect the output
   _backward_layer(...)        → backprop through one AND‑layer
   _sens_through_augmentation(…) → backprop through complement augmentation
@@ -1055,7 +1138,7 @@ Use random subsets of error rows to compute derivative counts, improving scalabi
 
 ### 7. A genuinely O(depth) exact backward pass
 
-The open research‑y question, not a small patch. Would require tracking something richer than a single sensitivity bit per neuron — closer to a compact Boolean‑function summary of how the final output depends on the *set* of neurons affected by a given earlier signal, which starts to resemble BDD‑based (binary decision diagram) methods. Worth flagging as a long‑term direction rather than an immediate fix.
+Step 26 answered half of this. The one‑pass chain rule (`backward_packed_onepass`) is linear in depth and exact wherever no flip reaches two or more downstream neurons at once, but about 1 in 6 effective flips does, and at depth 3 the errors cost accuracy. The next step is the **exact hybrid**: take the one‑pass sweep, and re‑simulate only the (signal, row) pairs its `reach2` trace flags (critical path tracing with stem analysis, from circuit testing). It is exact by construction, and its cost depends on how much fan‑out there is rather than on depth². Step 26 measured that at about 15% of (step, signal) pairs. What stays open is whether something richer than one sensitivity bit per neuron (a BDD‑like summary) can handle reconvergent fan‑out without any re‑simulation.
 
 ### Also still on the list
 
