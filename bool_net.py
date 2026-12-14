@@ -14,6 +14,9 @@ boundary isn't sound for a discrete Boolean derivative (see
 the forward pass through every remaining downstream layer. Measured cost
 per sample is closer to O(depth^2 x width^3) — see the README's "How This
 Compares to Standard Backprop" section for the derivation and benchmark.
+That describes the per-row backward() (kept as the reference). The packed
+backward_packed() used in training is a one-pass sweep with exact stem
+analysis at reconvergent fan-out (item 6 below, README Step 27).
 
 Key ideas
 ─────────
@@ -35,8 +38,10 @@ Key ideas
 5.  Regularization: optional `lam` penalizes active weights (README Step 13).
 6.  backward_packed_onepass() is the true one-pass Boolean chain rule (XOR
     over paths, linear in depth). It is exact only where no hidden flip
-    reaches ≥2 neurons of the next layer, so training keeps using the exact
-    pass; README Step 26 measures how often the two disagree.
+    reaches ≥2 neurons of the next layer; README Step 26 measures how often
+    the two disagree. backward_packed() runs that sweep and resolves the
+    flagged flips exactly by stem analysis (Step 27), at near one-pass
+    cost; backward_packed_resim() keeps the re-simulating reference.
 """
 
 import random
@@ -130,12 +135,16 @@ class BooleanLayer:
     """
 
     def __init__(self, input_width: int, output_width: int, rng: random.Random,
-                 density: float = None):
+                 density: float = None, allowed: list = None):
         """
         `density` is the probability that a neuron uses each input signal
         (as x or ¬x, equally likely). None keeps the original scheme — each
         of the three non-contradictory patterns (unused, x, ¬x) with
         probability 1/3, i.e. density 2/3 — and its exact RNG sequence.
+
+        `allowed` (tree networks, README Step 28): allowed[j] is the set of
+        input signals neuron j may read; the others are never drawn.
+        None = all signals (and the RNG sequence is unchanged).
         """
         self.input_width = input_width
         self.output_width = output_width
@@ -148,7 +157,9 @@ class BooleanLayer:
                 # For each original signal i, randomly pick one of the three
                 # allowed non‑contradictory patterns: (0,0), (1,0), (0,1)
                 for i in range(m):
-                    if density is None:
+                    if allowed is not None and i not in allowed[j]:
+                        choice = 0
+                    elif density is None:
                         choice = rng.randint(0, 2)
                     elif rng.random() < density:
                         choice = rng.randint(1, 2)
@@ -242,19 +253,44 @@ class BooleanNetwork:
     """
 
     def __init__(self, n_inputs: int, layer_widths: list, seed: int = 42,
-                 density: float = DEFAULT_DENSITY):
+                 density: float = DEFAULT_DENSITY, tree: bool = False):
         """`density`: per-signal connection probability at init (see
         BooleanLayer). Default 0.05 — sparse, so each neuron starts with
         about one literal (README Steps 18-20). None = the original dense
-        init (density 2/3), kept for reproducing earlier results."""
+        init (density 2/3), kept for reproducing earlier results.
+
+        `tree=True` (README Step 28): every hidden neuron gets exactly one
+        parent in the next layer (contiguous blocks: child c of a layer of
+        width w feeds neuron c·w'//w of the next, of width w' ≤ w) and only
+        its parent may read it — in one polarity, by the no-contradiction
+        rule. No hidden signal fans out, so the one-pass chain rule is exact
+        by construction. Raw inputs still fan out freely (they have no
+        learnable derivative). Disallowed connections are never created:
+        all_weight_ids() and is_safe_flip() exclude them and the backward
+        passes omit their derivatives."""
         self.n_inputs = n_inputs
         self.layer_widths = layer_widths
+        self.tree = tree
         rng = random.Random(seed)
+
+        # allowed[k][j]: signals of layer k-1 that neuron j of layer k may
+        # read (None: all). Layer 0 reads the raw inputs: always None.
+        self.allowed = [None] * len(layer_widths)
+        if tree:
+            for k in range(1, len(layer_widths)):
+                w_prev, w = layer_widths[k - 1], layer_widths[k]
+                if w > w_prev:
+                    raise ValueError("a tree needs layer widths that never grow "
+                                     f"(layer {k}: {w_prev} → {w})")
+                self.allowed[k] = [set() for _ in range(w)]
+                for c in range(w_prev):
+                    self.allowed[k][c * w // w_prev].add(c)
 
         self.layers = []
         prev_width = 2 * n_inputs                # first input is augmented
-        for L in layer_widths:
-            self.layers.append(BooleanLayer(prev_width, L, rng, density))
+        for k, L in enumerate(layer_widths):
+            self.layers.append(BooleanLayer(prev_width, L, rng, density,
+                                            self.allowed[k]))
             prev_width = 2 * L                   # output augmented before next layer
 
         # Output gates: one weight per last‑layer neuron
@@ -445,7 +481,7 @@ class BooleanNetwork:
             self.out_w[j] = orig
             all_derivs[('out', j)] = f0 ^ f1
 
-        return all_derivs
+        return self._only_allowed(all_derivs)
 
     # ── Bit-packed backward pass (all rows at once) ─────────────────────────
 
@@ -471,8 +507,13 @@ class BooleanNetwork:
                 out |= h[j]
         return out
 
-    def backward_packed(self, pd: PackedData, rows: int = None) -> dict:
+    def backward_packed_resim(self, pd: PackedData, rows: int = None) -> dict:
         """
+        The original exact packed backward pass, kept as the reference that
+        backward_packed() (the stem-analysis version, Step 27) is tested
+        against: every hidden signal is re-simulated through all downstream
+        layers, O(depth² × width³).
+
         backward() for every row selected by the `rows` bitmask at once
         (default: all rows). Returns {weight_id: mask}, where bit r of mask
         is ∂f/∂w on row r — exactly what backward(pd.rows[r]) would give.
@@ -569,7 +610,7 @@ class BooleanNetwork:
             d = h_last[j] & ~others & rows
             if d:
                 derivs[('out', j)] = d
-        return derivs
+        return self._only_allowed(derivs)
 
     # ── One-pass Boolean chain rule (first-order, not always exact) ────────
 
@@ -710,12 +751,224 @@ class BooleanNetwork:
             d = h_last[j] & ~others_out & rows
             if d:
                 derivs[('out', j)] = d
-        return derivs
+        return self._only_allowed(derivs)
+
+    def backward_packed(self, pd: PackedData, rows: int = None,
+                        stats: dict = None) -> dict:
+        """
+        backward() for every row selected by the `rows` bitmask at once
+        (default: all rows). Returns {weight_id: mask}, where bit r of mask
+        is ∂f/∂w on row r; weights whose mask is 0 are omitted.
+
+        Exact, and identical to backward_packed_resim(): the one-pass chain rule,
+        repaired exactly where it can be wrong (critical path tracing with
+        stem analysis, README Step 27).
+
+        For each hidden signal p feeding layer k, flipping p changes neuron j
+        of layer k iff j reads p (as p or ¬p, not both) and all of j's other
+        required inputs are 1 — that is exact, per neuron. So:
+
+          • on a row where the flip changes at most one neuron j, the exact
+            sensitivity is sens[j] ∧ ∂h_j/∂p — the chain rule (and sens[j]
+            is exact by induction from the output);
+          • on a row where it changes two or more neurons (a stem whose
+            branches may reconverge), the change to layer k is still known
+            exactly (neuron j flips iff ∂h_j/∂p = 1), so it is carried
+            forward one layer at a time (_trace_stem), re-evaluating only
+            neurons that read a changed signal, until on each row it has
+            narrowed to ≤1 neuron (whose exact sensitivity is known) or
+            reached the output OR.
+
+        No layer is ever re-simulated wholesale; signals whose flips never
+        reach two neurons cost exactly the one-pass chain rule. Every
+        operation is a Boolean bitmask operation. If `stats` is a dict,
+        'signals' (hidden signals processed), 'stems' (signals with ≥2
+        reached neurons on some row) and 'levels' (layers a stem's change
+        was carried through) are incremented.
+        """
+        full = pd.full
+        if rows is None:
+            rows = full
+        if pd.n_rows == 0 or rows == 0:
+            return {}
+        last = len(self.layers) - 1
+
+        aug_inputs, raw_outputs = [], []
+        h = pd.aug_masks
+        for k, layer in enumerate(self.layers):
+            aug_inputs.append(h)
+            W = layer.W
+            outs = []
+            for j in range(layer.output_width):
+                m = full
+                for i in range(layer.input_width):
+                    if W[i][j]:
+                        m &= h[i]
+                outs.append(m)
+            raw_outputs.append(outs)
+            h = outs if k == last else outs + [~m & full for m in outs]
+        h_last = raw_outputs[-1]
+        active = [h_last[j] if self.out_w[j] else 0 for j in range(len(h_last))]
+        one, two = 0, 0
+        for a in active:
+            two |= one & a
+            one |= a
+        final_out = one
+        not_out = ~final_out & full
+        sens = [((active[j] & ~two) | not_out) if self.out_w[j] else 0
+                for j in range(len(h_last))]
+
+        derivs = {}
+        sens_by_layer = {last: sens}
+        # reqs[k][j]: inputs neuron j of layer k requires; readers[k][q]:
+        # neurons of layer k that read signal q of the previous layer
+        # (as q or ¬q). Used by the stem tracer.
+        reqs, readers = [], []
+        for k, layer in enumerate(self.layers):
+            W = layer.W
+            m = layer.input_width // 2
+            rq = [[i for i in range(layer.input_width) if W[i][j]]
+                  for j in range(layer.output_width)]
+            rd = [[] for _ in range(m)]
+            for j, r in enumerate(rq):
+                for q in sorted({i % m for i in r}):
+                    rd[q].append(j)
+            reqs.append(rq)
+            readers.append(rd)
+        for k in reversed(range(len(self.layers))):
+            layer = self.layers[k]
+            x_in = aug_inputs[k]
+            W = layer.W
+            n_in = layer.input_width
+            others = []
+            for j in range(layer.output_width):
+                req = reqs[k][j]
+                pre = [full]
+                for i in req:
+                    pre.append(pre[-1] & x_in[i])
+                suf = full
+                o = {}
+                for t in range(len(req) - 1, -1, -1):
+                    o[req[t]] = pre[t] & suf
+                    suf &= x_in[req[t]]
+                others.append(o)
+            for i in range(n_in):
+                not_xi = ~x_in[i] & full & rows
+                if not not_xi:
+                    continue
+                for j in range(layer.output_width):
+                    s = sens[j] & not_xi
+                    if not s:
+                        continue
+                    m = others[j][i] if W[i][j] else raw_outputs[k][j]
+                    d = s & m
+                    if d:
+                        derivs[('layer', k, i, j)] = d
+            if k == 0:
+                break
+            m_prev = self.layer_widths[k - 1]
+            # delta[p][j]: rows where flipping signal p flips neuron j.
+            delta = [{} for _ in range(m_prev)]
+            for j in range(layer.output_width):
+                o = others[j]
+                for i, loc in o.items():
+                    p = i % m_prev
+                    if (p in o) and (p + m_prev in o):
+                        continue        # reads p and ¬p: stays 0 either way
+                    if loc:
+                        delta[p][j] = loc
+            new_sens = []
+            for p in range(m_prev):
+                r1, r2, chain = 0, 0, 0
+                for j, loc in delta[p].items():
+                    r2 |= r1 & loc
+                    r1 |= loc
+                    chain |= sens[j] & loc
+                flag = r2 & rows
+                if stats is not None:
+                    stats['signals'] = stats.get('signals', 0) + 1
+                if flag:
+                    if stats is not None:
+                        stats['stems'] = stats.get('stems', 0) + 1
+                    chain = (chain & ~flag) | self._trace_stem(
+                        k, delta[p], flag, sens_by_layer, aug_inputs,
+                        raw_outputs, final_out, full, reqs, readers, stats)
+                new_sens.append(chain)
+            sens = new_sens
+            sens_by_layer[k - 1] = sens
+
+        L = len(h_last)
+        for j in range(L):
+            others_out = 0
+            for j2 in range(L):
+                if j2 != j:
+                    others_out |= active[j2]
+            d = h_last[j] & ~others_out & rows
+            if d:
+                derivs[('out', j)] = d
+        return self._only_allowed(derivs)
+
+    def _trace_stem(self, k, change, pending, sens_by_layer, aug_inputs,
+                    raw_outputs, final_out, full, reqs, readers, stats):
+        """
+        Exact output change, on the rows in `pending`, when layer k's
+        outputs change by `change` ({neuron: row mask}, ≥2 neurons on every
+        pending row). The change is carried forward one layer at a time,
+        re-evaluating only neurons that read a changed signal; a row is
+        settled as soon as the change has narrowed to ≤1 neuron j of some
+        layer (then the answer is that layer's exact sens[j]) or has
+        reached the output OR (closed form). Returns the row mask of
+        pending rows where the output flips.
+        """
+        last = len(self.layers) - 1
+        result = 0
+        level = k
+        while True:
+            if level == last:
+                out = 0
+                h = raw_outputs[last]
+                for j, w in enumerate(self.out_w):
+                    if w:
+                        out |= h[j] ^ change.get(j, 0)
+                return result | ((out ^ final_out) & pending)
+            c1, c2, s = 0, 0, 0
+            sens = sens_by_layer[level]
+            for j, d in change.items():
+                c2 |= c1 & d
+                c1 |= d
+                s |= sens[j] & d
+            result |= s & pending & ~c2
+            pending &= c2
+            if not pending:
+                return result
+            # Propagate the change into layer level+1, exactly.
+            if stats is not None:
+                stats['levels'] = stats.get('levels', 0) + 1
+            m = self.layer_widths[level]
+            x_new = list(aug_inputs[level + 1])
+            touched = set()
+            rd = readers[level + 1]
+            for q, d in change.items():
+                x_new[q] ^= d
+                x_new[q + m] ^= d
+                touched.update(rd[q])
+            old_out = raw_outputs[level + 1]
+            rq = reqs[level + 1]
+            new_change = {}
+            for j in touched:
+                v = full
+                for i in rq[j]:
+                    v &= x_new[i]
+                d = (v ^ old_out[j]) & pending
+                if d:
+                    new_change[j] = d
+            change = new_change
+            level += 1
 
     def hidden_sensitivity_exact(self, pd: PackedData) -> list:
         """
         Exact sensitivity of every hidden signal, by re-simulation (what
-        backward_packed() uses internally): result[k][p] is the row mask
+        backward_packed_resim() uses internally): result[k][p] is the row mask
         where flipping layer k's output p flips the network output, for
         k = 0 .. depth-2. Used to check the one-pass chain rule against.
         """
@@ -749,12 +1002,25 @@ class BooleanNetwork:
 
     # ── Weight enumeration (used by fallback strategies) ────────────────────
 
+    def weight_allowed(self, wid) -> bool:
+        """False only for connections a tree network forbids."""
+        if wid[0] == 'out' or self.allowed[wid[1]] is None:
+            return True
+        _, k, i, j = wid
+        return (i % (self.layers[k].input_width // 2)) in self.allowed[k][j]
+
+    def _only_allowed(self, derivs: dict) -> dict:
+        if not self.tree:
+            return derivs
+        return {w: d for w, d in derivs.items() if self.weight_allowed(w)}
+
     def all_weight_ids(self):
         """Iterate over all learnable weight identifiers."""
         for k, layer in enumerate(self.layers):
             for i in range(layer.input_width):
                 for j in range(layer.output_width):
-                    yield ('layer', k, i, j)
+                    if self.allowed[k] is None or self.weight_allowed(('layer', k, i, j)):
+                        yield ('layer', k, i, j)
         for j in range(len(self.out_w)):
             yield ('out', j)
 
@@ -783,6 +1049,8 @@ class BooleanNetwork:
         """
         if wid[0] == 'out':
             return True
+        if not self.weight_allowed(wid):
+            return False
         _, k, i, j = wid
         layer = self.layers[k]
         current = layer.W[i][j]

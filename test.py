@@ -1,5 +1,5 @@
 """
-test.py — Twelve investigations, each producing numbers to fold back into the README:
+test.py — Fourteen investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -16,6 +16,8 @@ test.py — Twelve investigations, each producing numbers to fold back into the 
  10. MONK's with the configuration chosen on a validation split.
  11. MONK's with the configuration chosen by 5-fold cross-validation.
  12. The one-pass Boolean chain rule vs the exact backward pass, during training.
+ 13. The exact backward pass by stem analysis: cost vs re-simulation and one-pass.
+ 14. Tree networks (no hidden fan-out): what the exact-by-construction chain rule costs.
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -978,13 +980,136 @@ def run_chain_rule_section(seeds=range(20)):
         reps = 50
         t0 = time.perf_counter()
         for _ in range(reps):
-            net.backward_packed(pd)
+            net.backward_packed_resim(pd)
         te_ = (time.perf_counter() - t0) / reps
         t0 = time.perf_counter()
         for _ in range(reps):
             net.backward_packed_onepass(pd)
         to_ = (time.perf_counter() - t0) / reps
         print(f"    {depth:5d} {seed:5d} {1000*te_:11.2f} {1000*to_:14.2f} {te_/to_:5.1f}×")
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 13. Exact backward by stem analysis: cost vs re-simulation and one-pass
+# ─────────────────────────────────────────────────────────────────────────────
+
+def run_stem_analysis_section(reps=5):
+    print("=" * 78)
+    print("13. EXACT BACKWARD BY STEM ANALYSIS (backward_packed) — COST")
+    print("=" * 78)
+    print("  ms per call, all 2^8 rows, density 0.1; per shape, the first seed whose")
+    print("  output and hidden sensitivities aren't constant. Results are checked")
+    print("  identical to the re-simulating reference on every shape.")
+    pd = PackedData({x: parity(x) for x in all_inputs(8)})
+    print(f"    {'width':>5s} {'depth':>5s} {'resim':>7s} {'stem':>7s} {'one-pass':>9s}"
+          f" {'resim/stem':>11s} {'stems/signals':>14s}")
+    for width in (8, 16, 32):
+        for depth in (2, 4, 6, 8):
+            for seed in range(1000):
+                net = BooleanNetwork(8, [width] * depth, seed=seed, density=0.1)
+                if net.forward_packed(pd) in (0, pd.full):
+                    continue
+                if any(m for row in net.hidden_sensitivity_exact(pd) for m in row):
+                    break
+            st = {}
+            assert net.backward_packed(pd, stats=st) == net.backward_packed_resim(pd)
+            ts = []
+            for fn in (net.backward_packed_resim, net.backward_packed,
+                       net.backward_packed_onepass):
+                t0 = time.perf_counter()
+                for _ in range(reps):
+                    fn(pd)
+                ts.append(1000 * (time.perf_counter() - t0) / reps)
+            print(f"    {width:5d} {depth:5d} {ts[0]:7.2f} {ts[1]:7.2f} {ts[2]:9.2f}"
+                  f" {ts[0] / ts[1]:10.1f}× {st.get('stems', 0):6d}/{st['signals']:<6d}")
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 14. Tree networks: no hidden fan-out, so the chain rule is exact for free
+# ─────────────────────────────────────────────────────────────────────────────
+
+TREE_VARIANTS = ["shared", "tree", "tree wide"]
+
+
+def _tree_widths(widths, variant):
+    if variant == "tree wide":
+        return [2 * w for w in widths[:-1]] + [widths[-1]]
+    return list(widths)
+
+
+def _tree_job(job):
+    """One train() run on a Step 26 case. 'shared' is the ordinary network
+    (exact backward by stem analysis); tree variants use the one-pass chain
+    rule, which is exact on them by construction."""
+    case_i, seed, variant = job
+    name, n, load, widths, kw = CHAIN_CASES[case_i]
+    train_data, test_data = load()
+    packed = PackedData(train_data)
+    tree = variant != "shared"
+    net = BooleanNetwork(n, _tree_widths(widths, variant), seed=seed, tree=tree)
+    fn = net.backward_packed_onepass if tree else net.backward_packed
+    timing = [0.0, 0]
+
+    def timed(pd, rows=None):
+        t0 = time.perf_counter()
+        r = fn(pd, rows)
+        timing[0] += time.perf_counter() - t0
+        timing[1] += 1
+        return r
+
+    net.backward_packed = timed
+    n_weights = len(list(net.all_weight_ids()))
+    t0 = time.perf_counter()
+    train(net, packed, verbose=False, seed=seed, **kw)
+    dt = time.perf_counter() - t0
+    tr = 1 - compute_loss(net, packed) / len(packed)
+    te = (1 - compute_loss(net, test_data) / len(test_data)) if test_data else None
+    ms = 1000 * timing[0] / max(timing[1], 1)
+    return case_i, seed, variant, tr, te, dt, ms, n_weights, net.complexity()
+
+
+def run_tree_section(seeds=range(20)):
+    print("=" * 78)
+    print("14. TREE NETWORKS (no hidden fan-out) vs ORDINARY ('shared') NETWORKS")
+    print("=" * 78)
+    print("  Step 26's cases and seeds, one train() run each. shared = ordinary")
+    print("  network, exact backward by stem analysis; tree = same widths, each")
+    print("  hidden neuron read by exactly one neuron of the next layer, one-pass")
+    print("  chain-rule backward (exact by construction); tree wide = tree with")
+    print("  hidden widths doubled. Δ test = paired difference vs shared, same seed.")
+    jobs = [(c, s, v) for c in range(len(CHAIN_CASES)) for s in seeds
+            for v in TREE_VARIANTS]
+    res = _parallel_map(_tree_job, jobs, label="runs")
+    by = {}
+    for c, s, v, tr, te, dt, ms, nw, cx in res:
+        by[(c, s, v)] = (tr, te, dt, ms, nw, cx)
+    print(f"    {'case':24s} {'variant':10s} {'widths':10s} {'#W':>5s} {'fit':>6s} {'train':>7s}"
+          f" {'test':>14s} {'Δ test':>13s} {'|W|':>5s} {'bwd ms':>7s} {'s/run':>6s}")
+    for c, (name, n, load, widths, kw) in enumerate(CHAIN_CASES):
+        for v in TREE_VARIANTS:
+            rows = [by[(c, s, v)] for s in seeds]
+            fit = sum(r[0] == 1 for r in rows)
+            trm = sum(r[0] for r in rows) / len(rows)
+            if rows[0][1] is not None:
+                m, se = _mean_se([r[1] for r in rows])
+                test = f"{100*m:5.1f}% ± {100*se:3.1f}"
+                if v == "shared":
+                    delta = ""
+                else:
+                    dm, dse = _mean_se([by[(c, s, v)][1] - by[(c, s, "shared")][1]
+                                        for s in seeds])
+                    delta = f"{100*dm:+5.1f} ± {100*dse:3.1f}"
+            else:
+                test, delta = "—", ""
+            w = str(_tree_widths(widths, v)).replace(" ", "")
+            print(f"    {name if v == 'shared' else '':24s} {v:10s} {w:10s} {rows[0][4]:5d}"
+                  f" {fit:3d}/{len(rows):<2d} {100*trm:6.1f}% {test:>14s} {delta:>13s}"
+                  f" {sum(r[5] for r in rows)/len(rows):5.1f}"
+                  f" {sum(r[3] for r in rows)/len(rows):7.3f} {sum(r[2] for r in rows)/len(rows):6.2f}")
+    print("     #W = learnable weights; fit = runs reaching 100% train; |W| = final")
+    print("     active weights; bwd ms = mean time of one training-step backward call.")
     print()
 
 
@@ -1001,3 +1126,5 @@ if __name__ == "__main__":
     run_validation_section()
     run_cv_section()
     run_chain_rule_section()
+    run_stem_analysis_section()
+    run_tree_section()

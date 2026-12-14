@@ -59,7 +59,7 @@ The logical AND replaces the multiplication of real gradients. In words: *the ou
 
 This chain rule lets us propagate sensitivity signals backward through the network in a single pass, exactly like standard backpropagation — but using pure logic instead of calculus.
 
-*Caveat, measured in Step 26:* along a single path the rule is exact, but when one signal reaches the output by several paths at once, the paths must be combined, and no single combination is always right. XOR over paths (the GF(2) linear rule) is exact only when no flip changes two or more downstream neurons at once. In these networks about 1 in 6 effective flips does, so the exact backward pass re‑simulates instead (Step 11), and `backward_packed_onepass()` keeps the true one‑pass rule for comparison.
+*Caveat, measured in Step 26:* along a single path the rule is exact, but when one signal reaches the output by several paths at once, the paths must be combined, and no single combination is always right. XOR over paths (the GF(2) linear rule) is exact only when no flip changes two or more downstream neurons at once. In these networks about 1 in 6 effective flips does. Since Step 27 the exact backward pass detects those flips during the same sweep and resolves them locally (stem analysis), instead of re‑simulating every signal.
 
 ---
 
@@ -970,6 +970,68 @@ What this shows:
 
 **Conclusion.** The Boolean chain rule is exact if and only if no flip reconverges, and in these networks about 1 in 6 effective flips does. So the one‑pass rule alone is not a replacement for the exact pass at the depths where it would pay off. The way forward is the exact hybrid: run the one‑pass sweep, and re‑simulate only the signals it flags as fanning out to two or more neurons. By induction from the last layer backward, the result is exact. This is *critical path tracing with stem analysis* from circuit testing, and the `reach2` masks that `backward_packed_onepass(trace=...)` already returns are exactly the flags it needs. Bit‑packed re‑simulation handles one signal across all rows at once, so the saving is per signal: a signal can be skipped only when none of the step's error rows flags it. Section 12 measures that too. Pooled, a hybrid would still re‑simulate **15% of (step, hidden signal) pairs**: 5–11% on the 2‑layer MONK's runs, 20% on parity `[4,4]`, and 22–34% at depth 3. That is about 7× less re‑simulation than now pooled (3× to 20× depending on the problem), with the same exact results.
 
+
+### Step 27 — An exact backward pass at near one‑pass cost (stem analysis)
+
+Step 26 showed that the one‑pass chain rule is exact on every row where no hidden flip changes two or more next‑layer neurons. `backward_packed()` now uses that: it runs the one‑pass sweep and repairs it exactly where it can be wrong. This is *critical path tracing with stem analysis* from circuit testing. All operations are still bitmask AND/OR/XOR.
+
+For a hidden signal `p` feeding layer `k`, flipping `p` flips neuron `j` iff `j` reads `p` (as `p` or `¬p`) and all of `j`'s other required inputs are 1. That holds exactly for each neuron, so the change to layer `k` is always known exactly. Then, row by row:
+
+- **The flip changes at most one neuron `j`:** the sensitivity is `sens[j] ∧ ∂h_j/∂p`, the chain rule. `sens[j]` is exact by induction from the output.
+- **The flip changes two or more neurons (a stem):** the change is carried forward one layer at a time, re‑evaluating only the neurons that read a changed signal. It stops on each row as soon as the change has narrowed to one neuron, whose exact sensitivity is already known, or when it reaches the output OR, which is evaluated in closed form.
+
+No layer is ever re‑simulated wholesale. A signal with no stem costs exactly what the one‑pass rule costs. At the last hidden boundary even stems need no propagation, so **a 2‑layer network's exact backward pass is now a single pass.** The old version is kept as `backward_packed_resim()`. Tests check that the two are bit‑identical on random networks with up to 4 hidden layers, including dense and contradictory neurons and random row subsets. Training is unchanged: the behavior fingerprint and every seeded number in section 12 are identical.
+
+**Cost** (`test.py` section 13; ms per call over 256 rows; wall‑clock, so the decimals vary by machine):
+
+```
+width  depth   resim   stem   one-pass   resim/stem
+  8      2      0.09   0.08     0.07        1.1×
+  8      8      1.06   0.45     0.22        2.4×
+ 16      8      5.67   1.53     0.53        3.7×
+ 32      4      8.34   1.42     0.90        5.9×
+ 32      8     36.60   3.30     1.72       11.1×
+```
+
+What this shows:
+
+- **The gap grows with size, as the complexity predicts.** Re‑simulation is `O(depth² × width³)`. Stem analysis costs the one‑pass sweep plus local work at the stems, and stays within about 2× of the one‑pass rule at every size measured. At width 32 and depth 8 it is 11× faster than re‑simulation.
+- **It doesn't speed up today's training noticeably.** On the MONK's networks the backward pass takes about 0.1 ms of a roughly 12 ms training step. Scoring candidates against the full dataset dominates (Step 10), and stem analysis is 1.1–1.3× faster there. The payoff is for wider and deeper networks than the current benchmarks use.
+- **This closes the opening question of the project.** The Boolean chain rule is the one‑pass sweep. It is exact except at reconvergent fan‑out, and fan‑out can be detected during that same sweep and resolved locally. Real backprop never resolves its linearization error. This version does, because a Boolean flip's effect on the next layer is always known exactly; only its effect after reconvergence needed extra work.
+
+
+### Step 28 — Tree networks: exact by construction, at a price in expressiveness
+
+The third route to an exact chain rule from Step 26's discussion was architectural: if no hidden signal fans out, cross terms can never occur. `BooleanNetwork(..., tree=True)` builds that network. Each hidden neuron gets exactly one parent in the next layer, assigned in contiguous blocks, and only that parent may read it. By the no‑contradiction rule, the parent reads it in only one polarity. Raw inputs still fan out freely, because they carry no learnable derivative. Disallowed connections are never created: `all_weight_ids()` and `is_safe_flip()` exclude them and the backward passes omit their derivatives, so training, pair search, perturbation, prune and polish all respect the tree. Tests check that the tree survives training, and that on tree networks the one‑pass chain rule equals the exact pass with no fan‑out on any row.
+
+Steps 26–27 made exactness available on any architecture at near one‑pass cost, so trees no longer buy anything there. The remaining question is what forbidding shared features costs: a tree can't reuse one learned feature in two places.
+
+**Results** (`test.py` section 14). The cases and seeds are Step 26's, with one `train()` run each. *Shared* is the ordinary network, trained with the exact stem‑analysis backward; its numbers match Step 26's exact runs. *Tree* has the same widths. *Tree wide* doubles the hidden widths, which gives it more learnable weights than the shared network. Δ is the paired test difference from shared (same seed).
+
+```
+                          learnable W         runs fitting train      train acc.             test acc. Δ vs shared
+                          shared tree wide    shared tree  wide       shared tree   wide     tree          wide
+Parity n=3 [6,4]            88    52   100    16/20  6/20 12/20       95.6%  81.9%  93.1%    —             —
+Parity n=4 [4,4]            68    44    84     4/20  0/20  0/20       89.7%  63.7%  69.7%    —             —
+Majority n=5 50% [8,4]     148   100   196    15/20 10/20  7/20       97.2%  92.8%  94.4%    +0.9 ± 1.8    +0.3 ± 1.5
+MONK-1 [8,4] stuck50       340   292   580     7/20  3/20  7/20       95.1%  93.6%  94.3%    −3.1 ± 1.4    −1.3 ± 2.3
+MONK-2 [8,4] stuck50       340   292   580     0/20  0/20  0/20       80.2%  78.2%  79.8%    −1.8 ± 1.4    −2.1 ± 1.1
+MONK-3 [8,4] stuck50       340   292   580     0/20  0/20  0/20       95.4%  93.4%  95.2%    −1.8 ± 1.1    +0.1 ± 0.3
+Parity n=4 [4,4,4]         100    52   100     6/20  0/20  0/20       76.6%  61.3%  67.2%    —             —
+MONK-2 [8,4,4] stuck50     372   300   596     0/20  0/20  0/20       82.4%  80.0%  78.6%    −3.8 ± 1.4    −4.7 ± 1.6
+```
+
+The backward pass on trees is the one‑pass rule, at 0.03–0.10 ms per training call against 0.04–0.12 ms for stem analysis on the shared network. That is a 1.2–1.4× difference on a part of the step that is already negligible.
+
+What this shows:
+
+- **Shared features matter most for parity.** Trees fit 4‑input parity in 0 of 20 runs, against 4 of 20 for the shared network, and reach only 61–70% train accuracy against 77–90%. Doubling the width doesn't close the gap. Parity's sub‑terms must be reused across many output terms, and a tree has to rebuild each one wherever it is needed.
+- **On MONK's, a tree of the same size costs about 2–3 test points.** A wide tree recovers MONK‑1 and MONK‑3 (Δ within noise) but not MONK‑2 (−2.1 ± 1.1). Majority shows no difference.
+- **Depth makes it worse.** On MONK‑2 `[8,4,4]` the tree loses 3.8 ± 1.4 test points and the wide tree 4.7 ± 1.6, even though the wide tree has 60% more learnable weights than the shared network. A deeper tree only adds layers that each neuron passes up a single branch, so it adds little expressiveness.
+- **These are single `train()` runs.** They measure what the search finds, not what each architecture can represent; this step doesn't separate the two. The Step 26 failure mode (missed candidates) cannot be the cause, though: on trees the backward pass is exact.
+
+**Conclusion.** Exactness by construction is real, but now it buys almost nothing: the stem‑analysis backward is exact on any network and within about 1.3× of the tree's one‑pass speed. It costs 2–4 test points on MONK's, more at depth, and most of parity. Shared hidden features are worth keeping, and since Step 27 they no longer cost exactness.
+
 ---
 
 ## How This Compares to Standard (Real‑Valued) Backprop
@@ -984,7 +1046,7 @@ Within a single AND‑layer, where each weight belongs to exactly one neuron, no
 
 | | Standard backprop | This implementation |
 |---|---|---|
-| Cost per backward pass | `O(depth × width²)` | `O(depth² × width³)` — resimulation compounds with depth (derived here; measured and confirmed in Step 12) |
+| Cost per backward pass | `O(depth × width²)` | `O(depth² × width³)` with re‑simulation (derived here; measured in Step 12). Since Step 27: the one‑pass sweep plus local work at reconvergent fan‑out, within ~2× of one pass in the sizes measured |
 | Why | Cached local Jacobian, composed once per layer | Each earlier layer needs a growing resimulation through everything downstream |
 | vs. naive brute force (`O(depth² × width⁴)`, evaluate every weight by two full forward passes) | n/a | Still a real win — saves roughly a factor of `width` |
 
@@ -1028,7 +1090,10 @@ BooleanNetwork
   forward_with_cache(x)       → output + intermediate values
   backward(x)                 → dict {weight_id: derivative} for all weights (one row)
   forward_packed(pd)          → output bitmask over every row of a PackedData at once
-  backward_packed(pd, rows)   → dict {weight_id: row-mask of derivative=1} (all rows at once)
+  backward_packed(pd, rows)   → dict {weight_id: row-mask of derivative=1} (all rows at once);
+                                exact, by the one-pass sweep + stem analysis (Step 27)
+  backward_packed_resim(pd, rows) → same result by re-simulation (the reference, Steps 9-14)
+  BooleanNetwork(..., tree=True) → no hidden fan-out (Step 28); allowed[k][j], weight_allowed(wid)
   backward_packed_onepass(pd, rows, combine, trace)
                               → same format, by the one-pass Boolean chain rule (Step 26):
                                 linear in depth, exact only where no flip fans out to ≥2 neurons
@@ -1136,9 +1201,9 @@ Aggregate over several error rows and flip more than one beneficial weight per s
 
 Use random subsets of error rows to compute derivative counts, improving scalability to larger datasets. Pairs naturally with idea #1 (bit‑packing) if the minibatch itself is represented as a bitmask.
 
-### 7. A genuinely O(depth) exact backward pass
+### 7. A genuinely O(depth) exact backward pass ✅ Mostly done (Steps 26–27)
 
-Step 26 answered half of this. The one‑pass chain rule (`backward_packed_onepass`) is linear in depth and exact wherever no flip reaches two or more downstream neurons at once, but about 1 in 6 effective flips does, and at depth 3 the errors cost accuracy. The next step is the **exact hybrid**: take the one‑pass sweep, and re‑simulate only the (signal, row) pairs its `reach2` trace flags (critical path tracing with stem analysis, from circuit testing). It is exact by construction, and its cost depends on how much fan‑out there is rather than on depth². Step 26 measured that at about 15% of (step, signal) pairs. What stays open is whether something richer than one sensitivity bit per neuron (a BDD‑like summary) can handle reconvergent fan‑out without any re‑simulation.
+`backward_packed()` is now the one‑pass chain rule plus exact stem analysis. Its cost is the one‑pass sweep plus local work at reconvergent fan‑out, within about 2× of the one‑pass rule and 11× faster than re‑simulation at width 32, depth 8. What stays open is a worst‑case bound: a stem whose change keeps fanning out through every layer is still traced layer by layer.
 
 ### Also still on the list
 

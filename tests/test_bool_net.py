@@ -244,11 +244,116 @@ class TestOnePassChainRule(unittest.TestCase):
         self.assertEqual(to[0]['sens'][0], 1)
         self.assertEqual(tx[0]['sens'][0], 0)
 
+    def test_stem_analysis_equals_resim(self):
+        # backward_packed() (stem analysis) must equal the re-simulating
+        # backward_packed_resim() bit for bit,
+        # on random row subsets, including contradictory neurons and deep nets.
+        rng = random.Random(80)
+        shapes = [(2, [3]), (2, [4, 4]), (3, [5, 3]), (3, [3, 3, 3]),
+                  (4, [6, 2, 3]), (4, [5, 5, 5, 5]), (7, [5, 4])]
+        for n, widths in shapes:
+            rows = all_inputs(n)
+            for _ in range(25):
+                net = random_net(rng, n, widths)
+                if rng.random() < 0.3:
+                    k = rng.randrange(len(widths))
+                    layer = net.layers[k]
+                    m = layer.input_width // 2
+                    j = rng.randrange(layer.output_width)
+                    p = rng.randrange(m)
+                    layer.W[p][j] = layer.W[p + m][j] = 1
+                data = {x: 0 for x in rng.sample(rows, rng.randint(1, len(rows)))}
+                pd = PackedData(data)
+                for subset in (None, rng.getrandbits(pd.n_rows)):
+                    self.assertEqual(net.backward_packed(pd, subset),
+                                     net.backward_packed_resim(pd, subset),
+                                     f"n={n} {widths}")
+        # Denser nets: more fan-out, stems carried through several layers.
+        stats = {}
+        for density in (0.3, None):
+            for n, widths in [(4, [6, 2, 3]), (4, [5, 5, 5, 5])]:
+                pd = PackedData({x: 0 for x in all_inputs(n)})
+                for _ in range(15):
+                    net = BooleanNetwork(n, widths, seed=rng.randint(0, 2**31),
+                                         density=density)
+                    self.assertEqual(net.backward_packed(pd, stats=stats),
+                                     net.backward_packed_resim(pd))
+        self.assertGreater(stats['levels'], 50)
+
+    def test_resim_reference_matches_brute_force(self):
+        rng = random.Random(81)
+        for n, widths in [(3, [4, 4]), (3, [3, 3, 3]), (4, [4, 3, 3, 2])]:
+            pd = PackedData({x: 0 for x in all_inputs(n)})
+            for _ in range(10):
+                net = random_net(rng, n, widths)
+                masks = net.backward_packed_resim(pd)
+                for r, x in enumerate(pd.rows):
+                    for wid, d in brute_force_derivs(net, x).items():
+                        self.assertEqual((masks.get(wid, 0) >> r) & 1, d)
+
     def test_onepass_does_not_mutate_net(self):
         net = BooleanNetwork(3, [4, 4], seed=7)
         before = weights_fingerprint(net)
         net.backward_packed_onepass(PackedData({x: 0 for x in all_inputs(3)}))
         self.assertEqual(weights_fingerprint(net), before)
+
+
+def readers_of(net, k, c):
+    """Neurons of layer k+1 that read signal c of layer k (as c or ¬c)."""
+    layer = net.layers[k + 1]
+    m = layer.input_width // 2
+    return [j for j in range(layer.output_width) if layer.W[c][j] or layer.W[c + m][j]]
+
+
+class TestTreeNetworks(unittest.TestCase):
+    """tree=True: no hidden fan-out, so the one-pass chain rule is exact."""
+
+    def assert_tree(self, net):
+        for k in range(len(net.layers) - 1):
+            for c in range(net.layer_widths[k]):
+                r = readers_of(net, k, c)
+                self.assertLessEqual(len(r), 1, f"layer {k} neuron {c}: {r}")
+                if r:
+                    self.assertIn(c, net.allowed[k + 1][r[0]])
+
+    def test_structure_and_weight_ids(self):
+        net = BooleanNetwork(5, [8, 4, 2], seed=3, tree=True, density=None)
+        self.assert_tree(net)
+        self.assertEqual(net.allowed[1], [{0, 1}, {2, 3}, {4, 5}, {6, 7}])
+        self.assertEqual(net.allowed[2], [{0, 1}, {2, 3}])
+        n_ids = len(list(net.all_weight_ids()))
+        self.assertEqual(n_ids, 10 * 8 + 4 * (2 * 2) + 2 * (2 * 2) + 2)
+        with self.assertRaises(ValueError):
+            BooleanNetwork(3, [2, 4], tree=True)
+
+    def test_onepass_is_exact_on_trees(self):
+        rng = random.Random(90)
+        for n, widths in [(3, [4, 4]), (4, [6, 3]), (4, [8, 4, 2]), (5, [8, 8, 4, 2])]:
+            pd = PackedData({x: 0 for x in all_inputs(n)})
+            for density in (0.05, 0.3, None):
+                for _ in range(8):
+                    net = BooleanNetwork(n, widths, seed=rng.randint(0, 2**31),
+                                         density=density, tree=True)
+                    allowed = [w for w in net.all_weight_ids() if net.is_safe_flip(w)]
+                    for w in rng.sample(allowed, min(6, len(allowed))):
+                        if net.is_safe_flip(w):
+                            net.flip_weight(w)
+                    self.assert_tree(net)
+                    trace = []
+                    one = net.backward_packed_onepass(pd, trace=trace)
+                    self.assertEqual(one, net.backward_packed_resim(pd))
+                    self.assertEqual(one, net.backward_packed(pd))
+                    self.assertFalse(any(r for t in trace for r in t['reach2']))
+
+    def test_training_keeps_the_tree(self):
+        train_data = {x: parity(x) for x in all_inputs(4)}
+        for seed in range(4):
+            net = BooleanNetwork(4, [8, 4], seed=seed, tree=True)
+            train(net, train_data, max_steps=150, verbose=False, seed=seed, max_stuck=10)
+            self.assert_tree(net)
+        net = BooleanNetwork(4, [8, 4], seed=0, tree=True)
+        train(net, train_data, max_steps=60, verbose=False, seed=0, lam=0.1, mu=0.1)
+        self.assert_tree(net)
 
 
 class TestBitPacking(unittest.TestCase):
