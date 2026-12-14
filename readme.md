@@ -1032,6 +1032,46 @@ What this shows:
 
 **Conclusion.** Exactness by construction is real, but now it buys almost nothing: the stem‑analysis backward is exact on any network and within about 1.3× of the tree's one‑pass speed. It costs 2–4 test points on MONK's, more at depth, and most of parity. Shared hidden features are worth keeping, and since Step 27 they no longer cost exactness.
 
+
+### Step 29 — How far reconvergence reaches: stem traces vs post‑dominators
+
+Step 27's cost depends on how far a stem's change travels before it narrows to one neuron. The structural limit on that is the stem's **immediate post‑dominator**: the nearest node that every path from the stem to the output must pass through. Layers only connect to the next one, so it is the first later layer where the stem's on‑path set is a single neuron, or else the output OR (`BooleanNetwork.post_dominator(s, p)`). The trace can't get past it, so a stem's extra work is bounded by its *reconvergence region*, the neurons between the two. This step measures how far traces actually go, and how that compares with the structural limit.
+
+**A fix found on the way.** The first measurement had 21% of traced rows running *past* their post‑dominator. That should be impossible. The cause was dead neurons, which have no path to the output (for example, a last‑layer neuron whose output gate is off). They can never change the output, but they sat in change sets and kept them from narrowing. `backward_packed()` now leaves them out. The result is still bit‑identical to `backward_packed_resim()`, and a new test checks that every trace stops at or before its post‑dominator. Stems that reach the output do so exactly there.
+
+**Results** (`test.py` section 15; Step 26's cases and seeds plus three 4‑layer networks, since depth 2–3 only allows distances 2–3). The distance `d` counts layers from the stem to where its change settles. The minimum is 2: branches in the next layer, and reconvergence in the layer after. The output OR counts as layer `depth`. Rows are traced (stem, row) pairs; *training* means the calls training actually makes on its error rows.
+
+```
+                        stems (% of      traced rows reaching     traced rows settling     stems whose post-      mean region
+                        hidden signals)  the output OR            before post-dominator    dominator is the OR    (neurons)
+                        init  training  init  training  trained   training  trained         init  trained          init  trained
+all 2-layer cases       9-31%   4-11%   100%    100%     100%       0%        0%            100%   100%           2.0-2.3  2.4-3.8
+Parity n=4 [4,4,4]      23.8%   24.0%   97.3%   44.7%    40.0%     54.1%     57.8%          97.4%  96.7%           3.29  4.67
+MONK-2 [8,4,4]          11.7%   17.2%  100.0%   47.6%    20.2%     51.1%     79.8%         100.0% 100.0%           3.18  5.00
+Parity n=4 [8,8,4,4]     8.8%   12.1%   93.2%   39.7%    57.5%     58.8%     39.0%         100.0%  87.7%           3.89  7.36
+MONK-1 [8,8,4,4]         9.0%   11.1%   93.9%   39.5%    35.8%     58.9%     62.1%          94.4%  90.9%           3.53  8.27
+MONK-2 [8,8,4,4]         9.0%   17.8%   93.7%   28.1%    23.7%     70.1%     76.1%          94.4%  92.1%           3.53  8.50
+```
+
+Broken down by the layer a stem starts in, during training (4‑layer networks; the last distance listed is the output OR):
+
+```
+                     stem layer 0                    stem layer 1              stem layer 2
+                     d=2     d=3     d=4 (out)       d=2     d=3 (out)         d=2 (out)
+Parity n=4 [8,8,4,4] 86.4%    6.5%    7.1%           47.0%   53.0%             100%
+MONK-1 [8,8,4,4]     83.3%    8.6%    8.2%           54.9%   45.1%             100%
+MONK-2 [8,8,4,4]     78.0%   16.0%    6.1%           70.9%   29.1%             100%
+```
+
+What this shows:
+
+- **In 2‑layer networks, every stem reconverges at the output OR, at the minimum distance.** The OR is the only node after the last layer, so nothing is left to trace, and Step 27 already resolves these in closed form. All of Step 26's 2‑layer benchmarks are in the bounded case by construction.
+- **Structurally, deeper trained networks are far from bounded reconvergence.** For 88–100% of stems, the only post‑dominator is the output OR. Training makes it worse: the mean reconvergence region grows from 3.2–3.9 neurons at init to 4.7–8.5 after training, a large share of the downstream network. Nothing in training creates bottlenecks.
+- **The actual traces are much shorter than that structure allows.** A changed set usually collapses on the row at hand, because ANDs gate it off. During training, 78–86% of traced rows from the first layer settle within two layers, and only 6–8% reach the output. 51–80% of all traced rows settle before their structural post‑dominator. The real cost sits well under the structural bound.
+- **Stems become more common with training**: 9–24% of hidden signals at init, and up to 38% on the full training data after training. The extra work per stem stays small, as above.
+
+**Which values of k are worth testing.** A "reconverges within k layers" architecture would have to *impose* the bottlenecks, because trained networks don't develop them. Dynamically, k = 2 (reconvergence two layers after the stem) already covers about 80% of traced rows, and k = 3 about 95%. Those are the two settings worth trying. The open question is the one Step 28 raised: whether a k = 2 or k = 3 bottleneck keeps the shared‑feature accuracy that trees lose.
+
 ---
 
 ## How This Compares to Standard (Real‑Valued) Backprop
@@ -1094,6 +1134,7 @@ BooleanNetwork
                                 exact, by the one-pass sweep + stem analysis (Step 27)
   backward_packed_resim(pd, rows) → same result by re-simulation (the reference, Steps 9-14)
   BooleanNetwork(..., tree=True) → no hidden fan-out (Step 28); allowed[k][j], weight_allowed(wid)
+  post_dominator(s, p)        → (distance, region) to hidden neuron p's immediate post-dominator (Step 29)
   backward_packed_onepass(pd, rows, combine, trace)
                               → same format, by the one-pass Boolean chain rule (Step 26):
                                 linear in depth, exact only where no flip fans out to ≥2 neurons
@@ -1203,7 +1244,7 @@ Use random subsets of error rows to compute derivative counts, improving scalabi
 
 ### 7. A genuinely O(depth) exact backward pass ✅ Mostly done (Steps 26–27)
 
-`backward_packed()` is now the one‑pass chain rule plus exact stem analysis. Its cost is the one‑pass sweep plus local work at reconvergent fan‑out, within about 2× of the one‑pass rule and 11× faster than re‑simulation at width 32, depth 8. What stays open is a worst‑case bound: a stem whose change keeps fanning out through every layer is still traced layer by layer.
+`backward_packed()` is now the one‑pass chain rule plus exact stem analysis. Its cost is the one‑pass sweep plus local work at reconvergent fan‑out, within about 2× of the one‑pass rule and 11× faster than re‑simulation at width 32, depth 8. What stays open is a worst‑case bound. A stem's trace never runs past its immediate post‑dominator, but in trained networks that is usually the output OR (Step 29). In practice traces are short: 78–86% of first‑layer stems settle within two layers.
 
 ### Also still on the list
 

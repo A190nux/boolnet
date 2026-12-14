@@ -784,7 +784,13 @@ class BooleanNetwork:
         operation is a Boolean bitmask operation. If `stats` is a dict,
         'signals' (hidden signals processed), 'stems' (signals with ≥2
         reached neurons on some row) and 'levels' (layers a stem's change
-        was carried through) are incremented.
+        was carried through) are incremented. If stats has a 'log' list,
+        one (stem layer, signal, {(distance, how): rows}) entry is appended
+        per stem: distance = layers from the stem to where the change
+        settled; how = '1' (narrowed to one neuron), '0' (died out) or
+        'out' (still ≥2 neurons at the last layer, so it reconverges at the
+        output OR; distance depth − stem layer, counting the OR as layer
+        depth).
         """
         full = pd.full
         if rows is None:
@@ -835,6 +841,15 @@ class BooleanNetwork:
                     rd[q].append(j)
             reqs.append(rq)
             readers.append(rd)
+        # live[k][j]: neuron j of layer k has a path to the output. A dead
+        # neuron can never change the output, so it is left out of every
+        # change set; with that, a stem's trace provably stops at or before
+        # its immediate post-dominator (README Step 29).
+        live = [None] * (last + 1)
+        live[last] = [bool(w) for w in self.out_w]
+        for k in range(last - 1, -1, -1):
+            live[k] = [any(live[k + 1][j] for j in readers[k + 1][q])
+                       for q in range(self.layer_widths[k])]
         for k in reversed(range(len(self.layers))):
             layer = self.layers[k]
             x_in = aug_inputs[k]
@@ -875,7 +890,7 @@ class BooleanNetwork:
                     p = i % m_prev
                     if (p in o) and (p + m_prev in o):
                         continue        # reads p and ¬p: stays 0 either way
-                    if loc:
+                    if loc and live[k][j]:
                         delta[p][j] = loc
             new_sens = []
             for p in range(m_prev):
@@ -888,11 +903,16 @@ class BooleanNetwork:
                 if stats is not None:
                     stats['signals'] = stats.get('signals', 0) + 1
                 if flag:
+                    log = None
                     if stats is not None:
                         stats['stems'] = stats.get('stems', 0) + 1
+                        if 'log' in stats:
+                            log = {}
+                            stats['log'].append((k - 1, p, log))
                     chain = (chain & ~flag) | self._trace_stem(
                         k, delta[p], flag, sens_by_layer, aug_inputs,
-                        raw_outputs, final_out, full, reqs, readers, stats)
+                        raw_outputs, final_out, full, reqs, readers, live,
+                        stats, log)
                 new_sens.append(chain)
             sens = new_sens
             sens_by_layer[k - 1] = sens
@@ -909,7 +929,8 @@ class BooleanNetwork:
         return self._only_allowed(derivs)
 
     def _trace_stem(self, k, change, pending, sens_by_layer, aug_inputs,
-                    raw_outputs, final_out, full, reqs, readers, stats):
+                    raw_outputs, final_out, full, reqs, readers, live,
+                    stats, log=None):
         """
         Exact output change, on the rows in `pending`, when layer k's
         outputs change by `change` ({neuron: row mask}, ≥2 neurons on every
@@ -930,6 +951,16 @@ class BooleanNetwork:
                 for j, w in enumerate(self.out_w):
                     if w:
                         out |= h[j] ^ change.get(j, 0)
+                if log is not None:      # distance from the stem's layer (k-1)
+                    c1 = c2 = 0
+                    for d in change.values():
+                        c2 |= c1 & d
+                        c1 |= d
+                    for key, m in (((last + 2 - k, 'out'), pending & c2),
+                                   ((last + 1 - k, '1'), pending & ~c2 & c1),
+                                   ((last + 1 - k, '0'), pending & ~c1)):
+                        if m:
+                            log[key] = log.get(key, 0) + m.bit_count()
                 return result | ((out ^ final_out) & pending)
             c1, c2, s = 0, 0, 0
             sens = sens_by_layer[level]
@@ -937,6 +968,12 @@ class BooleanNetwork:
                 c2 |= c1 & d
                 c1 |= d
                 s |= sens[j] & d
+            if log is not None:
+                settled = pending & ~c2
+                for kind, m in (('1', settled & c1), ('0', settled & ~c1)):
+                    if m:
+                        key = (level + 1 - k, kind)
+                        log[key] = log.get(key, 0) + m.bit_count()
             result |= s & pending & ~c2
             pending &= c2
             if not pending:
@@ -948,10 +985,11 @@ class BooleanNetwork:
             x_new = list(aug_inputs[level + 1])
             touched = set()
             rd = readers[level + 1]
+            lv = live[level + 1]
             for q, d in change.items():
                 x_new[q] ^= d
                 x_new[q + m] ^= d
-                touched.update(rd[q])
+                touched.update(j for j in rd[q] if lv[j])
             old_out = raw_outputs[level + 1]
             rq = reqs[level + 1]
             new_change = {}
@@ -964,6 +1002,39 @@ class BooleanNetwork:
                     new_change[j] = d
             change = new_change
             level += 1
+
+    def post_dominator(self, s: int, p: int):
+        """
+        Structural reconvergence of hidden neuron p of layer s: returns
+        (distance, region) where distance = layers from s to p's immediate
+        post-dominator — the nearest node every path from p to the output
+        passes through, counting the output OR as layer `depth` — and
+        region = number of hidden neurons strictly between them on such
+        paths. Layers only connect to the next one, so the post-dominator
+        is the first later layer whose on-path set is a single neuron, or
+        else the output. None if p has no path to the output (dead).
+        A stem's trace in backward_packed() never runs past this point.
+        """
+        last = len(self.layers) - 1
+        reach = [None] * (last + 1)
+        reach[last] = {j for j, w in enumerate(self.out_w) if w}
+        for l in range(last - 1, s - 1, -1):
+            W = self.layers[l + 1].W
+            m = self.layer_widths[l]
+            reach[l] = {q for q in range(m)
+                        if any(W[q][j] or W[q + m][j] for j in reach[l + 1])}
+        if p not in reach[s]:
+            return None
+        front, region = {p}, 0
+        for l in range(s + 1, last + 1):
+            W = self.layers[l].W
+            m = self.layer_widths[l - 1]
+            front = {j for j in reach[l]
+                     if any(W[q][j] or W[q + m][j] for q in front)}
+            if len(front) == 1:
+                return l - s, region
+            region += len(front)
+        return last + 1 - s, region
 
     def hidden_sensitivity_exact(self, pd: PackedData) -> list:
         """

@@ -1,5 +1,5 @@
 """
-test.py — Fourteen investigations, each producing numbers to fold back into the README:
+test.py — Fifteen investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -18,6 +18,7 @@ test.py — Fourteen investigations, each producing numbers to fold back into th
  12. The one-pass Boolean chain rule vs the exact backward pass, during training.
  13. The exact backward pass by stem analysis: cost vs re-simulation and one-pass.
  14. Tree networks (no hidden fan-out): what the exact-by-construction chain rule costs.
+ 15. How far reconvergence reaches: stem trace lengths vs structural post-dominators.
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -1113,6 +1114,131 @@ def run_tree_section(seeds=range(20)):
     print()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 15. How far does reconvergence reach? Stem trace lengths vs dominators
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Step 26's cases, plus deeper networks (depth 2-3 allows distances 2-3 only).
+TRACE_CASES = CHAIN_CASES + [
+    ("Parity n=4 [8,8,4,4]",   4, _toy(parity, 4, 1.0),   [8, 8, 4, 4], {}),
+    ("MONK-1 [8,8,4,4] stuck50", 17, lambda: load_monks(1), [8, 8, 4, 4], {"max_stuck": 50}),
+    ("MONK-2 [8,8,4,4] stuck50", 17, lambda: load_monks(2), [8, 8, 4, 4], {"max_stuck": 50}),
+]
+TRACE_SNAPSHOTS = ["init", "training", "trained"]
+
+
+def _trace_counters():
+    return {"signals": 0, "stems": 0, "rows": 0, "out": 0, "early": 0,
+            "dom_out": 0, "region": 0, "dist": {}, "dom_dist": {}, "by": {}}
+
+
+def _absorb(net, st, c):
+    """Fold one backward call's stem log into counters c."""
+    c["signals"] += st.get("signals", 0)
+    c["stems"] += st.get("stems", 0)
+    for s, p, log in st["log"]:
+        dd, region = net.post_dominator(s, p)
+        c["dom_dist"][dd] = c["dom_dist"].get(dd, 0) + 1
+        c["dom_out"] += dd == len(net.layers) - s
+        c["region"] += region
+        for (d, how), n in log.items():
+            c["rows"] += n
+            c["dist"][d] = c["dist"].get(d, 0) + n
+            c["out"] += n * (how == "out")
+            c["early"] += n * (d < dd)
+            key = (s, d, how == "out")
+            c["by"][key] = c["by"].get(key, 0) + n
+
+
+def _trace_job(job):
+    case_i, seed = job
+    name, n, load, widths, kw = TRACE_CASES[case_i]
+    train_data, _ = load()
+    packed = PackedData(train_data)
+    net = BooleanNetwork(n, widths, seed=seed)
+    res = {v: _trace_counters() for v in TRACE_SNAPSHOTS}
+    st = {"log": []}
+    net.backward_packed(packed, stats=st)
+    _absorb(net, st, res["init"])
+    exact_fn = net.backward_packed
+
+    def logged(pd, rows=None):
+        if pd is not packed or rows is None:
+            return exact_fn(pd, rows)
+        st = {"log": []}
+        r = exact_fn(pd, rows, stats=st)
+        _absorb(net, st, res["training"])
+        return r
+
+    net.backward_packed = logged
+    train(net, packed, verbose=False, seed=seed, **kw)
+    st = {"log": []}
+    exact_fn(packed, stats=st)
+    _absorb(net, st, res["trained"])
+    return case_i, res
+
+
+def run_trace_length_section(seeds=range(20)):
+    print("=" * 78)
+    print("15. HOW FAR DOES RECONVERGENCE REACH? STEM TRACES vs POST-DOMINATORS")
+    print("=" * 78)
+    print("  A stem is a hidden signal whose flip changes ≥2 live neurons of the next")
+    print("  layer on some row. Its trace runs until the change narrows to ≤1 neuron")
+    print("  or reaches the output OR. Distance d = layers from the stem to that point")
+    print("  (2 is the minimum; the output OR counts as layer depth). init = all")
+    print("  training rows at initialization; training = every training step's call")
+    print("  (error rows); trained = all training rows after training. 20 seeds.")
+    jobs = [(c, s) for c in range(len(TRACE_CASES)) for s in seeds]
+    res = _parallel_map(_trace_job, jobs, label="runs")
+    agg = [{v: _trace_counters() for v in TRACE_SNAPSHOTS} for _ in TRACE_CASES]
+    for c, r in res:
+        for v in TRACE_SNAPSHOTS:
+            a, b = agg[c][v], r[v]
+            for k in a:
+                if isinstance(a[k], dict):
+                    for d, x in b[k].items():
+                        a[k][d] = a[k].get(d, 0) + x
+                else:
+                    a[k] += b[k]
+    print(f"    {'case':26s} {'when':8s} {'stems':>6s} {'rows':>9s} {'d=2':>6s} {'d=3':>6s}"
+          f" {'d=4':>6s} {'→out':>6s} {'early':>6s} {'| dom d=2':>9s} {'d=3':>6s} {'d=4':>6s}"
+          f" {'dom=out':>8s} {'region':>7s}")
+    for c, (name, *_ ) in enumerate(TRACE_CASES):
+        for v in TRACE_SNAPSHOTS:
+            a = agg[c][v]
+            R, S = a["rows"], a["stems"]
+            dist = [_pct(a["dist"].get(d, 0), R) for d in (2, 3, 4)]
+            dom = [_pct(a["dom_dist"].get(d, 0), S) for d in (2, 3, 4)]
+            reg = f"{a['region'] / S:6.2f}" if S else "    — "
+            print(f"    {name if v == 'init' else '':26s} {v:8s} {_pct(S, a['signals']):>6s} {R:9d}"
+                  f" {dist[0]:>6s} {dist[1]:>6s} {dist[2]:>6s} {_pct(a['out'], R):>6s}"
+                  f" {_pct(a['early'], R):>6s}   {dom[0]:>7s} {dom[1]:>6s} {dom[2]:>6s}"
+                  f" {_pct(a['dom_out'], S):>8s} {reg:>7s}")
+    print("     stems = % of hidden signals (per call); rows = traced (stem, row) pairs;")
+    print("     d=… = % of traced rows settling at that distance; →out = % reaching the")
+    print("     output OR; early = % settling before the stem's structural post-dominator")
+    print("     (never after it: tested). dom d=… = % of stems whose immediate")
+    print("     post-dominator is at that distance; dom=out = it is the output OR;")
+    print("     region = mean hidden neurons strictly between stem and post-dominator.")
+    print()
+    print("  By stem layer (depth ≥ 3, during training): % of the layer's traced rows")
+    print("  settling at each distance; the last one listed is the output OR.")
+    for c, (name, n, load, widths, kw) in enumerate(TRACE_CASES):
+        depth = len(widths)
+        if depth < 3:
+            continue
+        by = agg[c]["training"]["by"]
+        print(f"    {name}")
+        for s in range(depth - 1):
+            tot = sum(x for (s2, _, _), x in by.items() if s2 == s)
+            cells = []
+            for d in range(2, depth - s + 1):
+                x = sum(v for (s2, d2, _), v in by.items() if s2 == s and d2 == d)
+                cells.append(f"d={d}{' (out)' if d == depth - s else ''}: {_pct(x, tot).strip()}")
+            print(f"      stem layer {s}: {tot:7d} rows   " + "   ".join(cells))
+    print()
+
+
 if __name__ == "__main__":
     run_convergence_section()
     run_complexity_section()
@@ -1128,3 +1254,4 @@ if __name__ == "__main__":
     run_chain_rule_section()
     run_stem_analysis_section()
     run_tree_section()
+    run_trace_length_section()

@@ -291,6 +291,31 @@ class TestOnePassChainRule(unittest.TestCase):
                     for wid, d in brute_force_derivs(net, x).items():
                         self.assertEqual((masks.get(wid, 0) >> r) & 1, d)
 
+    def test_stem_trace_stops_at_post_dominator(self):
+        # Every traced row settles no later than its stem's structural
+        # immediate post-dominator (dead neurons are excluded from change
+        # sets, so the on-path set there is one neuron).
+        rng = random.Random(82)
+        rows = 0
+        for n, widths, density in [(5, [8, 8, 8, 4], 0.3), (5, [8, 8, 4, 4], 0.15),
+                                   (4, [6, 6, 6, 6, 3], 0.3), (4, [4, 4, 4], None)]:
+            pd = PackedData({x: parity(x) for x in all_inputs(n)})
+            for _ in range(15):
+                net = BooleanNetwork(n, widths, seed=rng.randint(0, 2**31),
+                                     density=density)
+                st = {'log': []}
+                self.assertEqual(net.backward_packed(pd, stats=st),
+                                 net.backward_packed_resim(pd))
+                for s, p, log in st['log']:
+                    dom = net.post_dominator(s, p)
+                    self.assertIsNotNone(dom)          # dead stems are never traced
+                    for (d, how), c in log.items():
+                        self.assertLessEqual(d, dom[0])
+                        if how == 'out':
+                            self.assertEqual(d, dom[0])
+                        rows += c
+        self.assertGreater(rows, 1000)
+
     def test_onepass_does_not_mutate_net(self):
         net = BooleanNetwork(3, [4, 4], seed=7)
         before = weights_fingerprint(net)
