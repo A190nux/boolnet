@@ -1393,6 +1393,110 @@ What this shows:
 
 ---
 
+### Step 36 — Rewrites at scale: where the cost goes, and tasks far larger than MONK's
+
+Step 35's mask rewrites were tested on MONK‑2 only: 17 inputs, 169 rows, about 400 weights. This step asks how they behave as the network and the task grow, how the cost splits between the exact backward pass and the mask search, and whether the accuracy carries over. Section 22 of `test.py` holds the experiments; `tasks.py` holds the new tasks. Everything stays Boolean: no part of this step adds a number to the network.
+
+**Two changes first.**
+- **A rewrite step now uses one backward pass.** `Circuit.neuron_sensitivities()` returns every neuron's exact sensitivity from the same sweep as the weight derivatives. Step 35 instead re‑simulated the network once per neuron. The rewrite search gives identical results (checked against the Step 35 code on 9 runs: same final weights, same step counts) and runs 3.4× faster on the MONK‑2 shapes.
+- **Time caps.** `rewrite_search(..., max_time=)` and `train(..., max_time=)` stop after that many seconds. `train()` still restores its best state. The default is no cap, so earlier results are unchanged. A capped run depends on machine speed, so it isn't reproducible step for step.
+
+**Tasks.** Only the MONK's problems ship with the repo, so the larger tasks are synthetic. Both kinds are chosen so that the right answer is known:
+- **Multiplexers** (6, 11, 20, 37 inputs). `k` address bits pick one of `2^k` data bits. This is a standard benchmark for Boolean rule learners. Its exact form is a flat DNF of `2^k` terms with `k + 1` literals each, so the smallest representing shape is known (`[8]` for 11‑mux, `[16]` for 20‑mux, `[32]` for 37‑mux). 37‑mux has 2^37 rows; training and test rows are disjoint random samples.
+- **Random teachers.** A random sparse all‑AND network over 64 or 128 inputs labels random rows. A student of the teacher's shape can represent the task exactly, so any shortfall is search or generalization, not capacity. Inputs, rows and network size can all be scaled independently.
+
+**A. Cost of a rewrite step during real runs.** Each run lasts 20 s on a 64‑input teacher task, 2 seeds per point, with one axis varied at a time from a base of student [32,16] and 2,000 rows. Times are per step, with 8 runs in parallel.
+
+```
+                  ms/step  backward  masks   neurons   mask ms     stems   exact   brute force
+                                             scored    /neuron    traced           vs backward
+rows      500       5.1      0.65     3.9     26.4      0.15      14.0%   yes       2.3×
+         2000       5.1      0.53     4.1     24.8      0.16       8.2%   yes       2.2×
+         8000      12.7      0.86    11.1     20.8      0.53       4.1%   yes       2.5×
+        32000      30.5      1.50    28.0     18.6      1.51       4.7%   yes       2.7×
+width   [8,4]       2.5      0.16     2.2     11.1      0.20      18.7%   yes       0.8×
+       [32,16]      6.1      0.64     4.9     24.6      0.20       7.9%   yes       2.2×
+      [128,64]     18.0      3.01     9.4     41.6      0.23       1.7%   yes      17.3×
+depth   2           5.0      0.53     4.0     24.8      0.16       8.2%   yes       2.2×
+        4          10.2      1.51     7.5     44.1      0.17      14.4%   yes       6.3×
+        6          10.6      1.96     7.4     63.9      0.12      19.7%   yes       8.4×
+inputs  32          4.1      0.51     3.2     23.3      0.14       6.0%   yes       2.9×
+        128        11.7      0.70    10.3     25.4      0.41       9.4%   yes       1.7×
+        256        15.9      1.23    12.8     27.5      0.46      14.7%   yes       1.1×
+```
+
+(Section 22 has every point, including widths 16 and 64, depth 3, and 64 and 512 inputs.) "Exact": the one‑pass backward pass equals brute‑force re‑simulation on every final network. "Brute force vs backward": how much slower re‑simulation is.
+
+- **The mask search is the bottleneck, at 52–92% of a step** (over 70% everywhere except the widest network, where per‑step bookkeeping outside both parts — applying the rewrite, counting errors, saving the best state — takes a larger share). Each sensitive neuron's greedy climb scores every candidate literal with popcounts over all rows. Its cost per neuron is therefore linear in rows (0.15 → 1.5 ms from 2,000 to 32,000 rows) and in the number of inputs a neuron can read (0.14 → 0.46 ms from 32 to 256 inputs). The number of neurons to search grows with width and depth (11 → 42 from [8,4] to [128,64], and 25 → 64 from depth 2 to 6).
+- **The exact backward pass is 10–20% of a step.** It grows with width and depth, and its advantage over re‑simulation grows with them: 2× at the base, 17× at [128,64], 8× at depth 6.
+
+**B. The backward pass under fan‑out and depth.** These are random live AND/OR networks over 32 inputs and 2,000 rows. Every neuron reads exactly 2 literals; the layers are [16, w × d, 4], and the output reads one neuron. Raising `w` raises the fan‑out of the 16 first‑layer neurons, up to 84 readers each, and raising `d` adds reconvergence depth. Each row is the mean over 3 seeds.
+
+```
+   w   d   neurons   mean / max fan-out   stems traced   layers per stem   backward    dense scans   brute force
+   8   2      36          1.2 /  4             6.2%            2.5           0.2 ms        42%          < 1 ms
+  32   8     276          1.9 /  9            19.9%            4.8           4.3 ms        27%            55 ms
+ 128   8    1044          2.0 / 23             7.1%            4.9          21.2 ms        71%          2353 ms
+ 512   2    1044          2.0 / 84             0.1%            2.3          57.7 ms        93%          7308 ms
+ 512   8    4116          2.0 / 84             1.5%            5.1           322 ms        95%             —
+```
+
+(Section 22 has all 12 combinations. Brute force was skipped above 1,100 neurons; up to there the two agree on every network.)
+
+- **Fan‑out and reconvergence are not what makes the backward pass expensive.** Stems (signals whose flip reaches two live readers on some row) are 0.1–21% of signals, and a trace runs only 1.3–5.1 layers before it settles. The trace length grows slowly with depth, and no faster with fan‑out. A profile of the 512 × 8 network puts 2% of the time in stem tracing.
+- **The cost is the dense weight storage.** Each layer's weights are a full input × output list, so the forward pass, the reader lists and the required‑literal lists are all rebuilt by scanning every slot, set or not. Those scans are 70–96% of the backward pass from width 128 up. That is a data‑structure cost, not an algorithmic one: these networks have 2 set weights per neuron out of 1,024 slots.
+- **Even so, the one‑pass backward pass scales far better than re‑simulation:** 127× faster at 1,044 neurons on the widest layers. Re‑simulation cost grows with the square of the network size.
+
+**C. Accuracy on larger tasks.** Rewrites are compared with `train()` (max_stuck=50), both capped at 240 s of wall time. There are 5 seeds, each drawing its own data, teacher and initialization. 16 runs share the machine.
+
+```
+                                       train()                        rewrites
+task                 rows   student    fit  train   test              fit  train   test            median s to fit
+11-mux (of 2,048)     256   [8]        5/5  100.0  100.0              5/5  100.0  100.0                 0.4
+                      256   [16,8]     5/5  100.0   97.9 ± 1.6        5/5  100.0   99.1 ± 0.3           0.2
+20-mux               2000   [16]       3/5   99.1   98.7 ± 0.8        5/5  100.0  100.0                 11
+                     2000   [32,16]    0/5   89.4   85.7 ± 3.0        5/5  100.0  100.0                 12
+                     8000   [32,16]    0/5   93.5   93.0 ± 1.2        5/5  100.0  100.0                 16
+37-mux               8000   [32]       0/5   82.8   79.6 ± 1.9        0/5   97.7   97.2 ± 0.5            —
+                     8000   [64,32]    0/5   68.9   64.7 ± 2.6        3/5   99.9   99.9 ± 0.0          214
+                    32000   [64,32]    0/5   63.4   62.5 ± 0.9        0/5   97.9   97.8 ± 0.4            —
+teacher, 64 inputs   1000   [16,8]     0/5   82.7   78.6 ± 2.7        3/5   99.7   98.5 ± 0.5          137
+                     1000   [32,16]    0/5   79.1   74.1 ± 9.9        4/5  100.0   99.1 ± 0.9           56
+                     4000   [32,16]    0/5   90.5   89.6 ± 1.4        3/5   99.8   99.5 ± 0.3           30
+teacher, 128 inputs  4000   [32,16]    0/5   58.7   59.0 ± 1.6        0/5   90.4   86.4 ± 2.7            —
+                     4000   [64,32]    0/5   58.5   59.1 ± 1.6        0/5   90.9   83.1 ± 1.6            —
+total exact fits                       13/65                           38/65
+```
+
+- **Rewrites scale far better than `train()`.** They fit 38 of 65 runs, against 13. Beyond 11‑mux and 20‑mux at its exact size, `train()` fits nothing. Rewrites learn 20‑mux exactly from 2,000 rows in about 12 s in every run, and they generalize perfectly (100% on 10,000 unseen rows). On 37‑mux, 3 of 5 runs fit 8,000 rows exactly, with 99.9% test, while `train()` reaches 65–80%.
+- **Test accuracy follows train accuracy closely.** Rewrite fits are exact rules, not memorized rows, on every task with a known answer.
+- **The limits.**
+  - The tightest shapes: 37‑mux at exactly `[32]` stops at 97.7%, though it can represent the task. More rows also slow it down: 32,000 rows cost 4× more per step than 8,000, and no run fits in the budget.
+  - 128‑input teachers stop near 90% train and 83–86% test.
+
+**D. Many inputs: dead starts.** The default initialization gives each neuron a literal with probability 0.05. Over 512 inputs that is about 51 literals per first‑layer AND, so the neuron is always 0, no neuron has a sensitivity, and rewrites have nothing to work on: one 512‑input run stayed at 52% train. With density `3/n` (about 3 literals per neuron) the network starts live, 11–21 neurons are scored per step instead of 1–6, and no run is stuck. Over 60 s it does not raise accuracy beyond that, though: 128–256 inputs reach 78–92% train either way.
+
+```
+inputs   density   train (2 seeds)   test (2 seeds)   neurons scored per step
+ 128      0.05       91.5   87.0      89.0   80.7         26.9   27.6
+ 128      3/n        91.7   83.7      90.3   73.2         27.7   34.8
+ 256      0.05       87.5   78.2      85.1   70.3         28.7   18.8
+ 256      3/n        85.2   85.8      83.6   82.4         22.0   28.0
+ 512      0.05       82.3   52.4      80.5   50.7          5.9    1.0
+ 512      3/n        79.7   77.1      69.7   76.5         21.0   11.4
+```
+
+**Where the bottlenecks are, in order:**
+1. **The mask search.** Its cost per neuron is linear in rows and in a neuron's candidate literals. Candidate scoring could be cut by scoring only literals that disagree with some target row, by sampling rows, or by caching popcounts between steps.
+2. **Dense weight lists.** They dominate the backward pass from width 128 up. Storing each neuron's set literals, rather than scanning every slot, would remove most of it.
+3. **Many inputs.** The default init is dead at 512 inputs, and search with 128+ inputs is slow to improve.
+
+Fan‑out and reconvergence, the reason the exact backward pass was hard to build, are not on this list.
+
+**Conclusion.** Rewrites scale. Exact Boolean derivatives plus whole‑neuron rewrites learn multiplexers up to 37 inputs and random 64‑input circuits from a few thousand rows, usually exactly. Within the same time cap the flip‑based trainer fits only 11‑mux and 20‑mux at its exact size. The exact backward pass is no longer the expensive part. The cost now sits in the mask search and the dense weight storage, and neither is a limit of the method itself.
+
+---
+
 ## How This Compares to Standard (Real‑Valued) Backprop
 
 **Why real backprop is a single, cheap pass.** Differentiation is linear: the multivariate chain rule says a total derivative is a *sum* of path contributions. That linearity is what lets standard backprop cache one local Jacobian per layer during the forward pass, then compose them backward with a single matrix multiply per layer — never touching the raw data again. Cost stays proportional to network size, `O(depth × width²)`, same order as the forward pass.
@@ -1431,8 +1535,10 @@ Three more scaling dimensions worth separating out:
 | `tests/test_monk2_handbuilt.py` | The MONK-2 rule, the hand-built net's exactness, contradiction-freedom and exact backward |
 | `sat_repr.py` | Step 34: SAT encoding of "can this shape compute this function exactly?", with an exact 6-bit reduction for MONK-2 and per-solve time limits (needs python-sat, installed in `.venv`) |
 | `tests/test_sat_repr.py` | SAT encoder vs exhaustive search, symmetry breaking and counterexample refinement change no verdict, MONK-2 flat-DNF control (skipped without python-sat) |
-| `search.py` | Step 35: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation) |
+| `search.py` | Steps 35–36: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation); `brute_sensitivities` for checking the backward pass |
 | `tests/test_search.py` | Exactness of flip deltas and rewrite predictions, Boolean and contradiction-free results, reproducibility, diagnosis side-effect free |
+| `tasks.py` | Step 36: larger synthetic tasks — multiplexers (6–37 inputs) and random teacher networks — and sparse random AND/OR nets for timing the backward pass |
+| `tests/test_tasks.py` | Multiplexer labels and splits, teacher labels and balance, sparse-net fan-in, `neuron_sensitivities` vs brute force, time caps keep the best state |
 | `datasets.py` | Loader for the MONK's problems (official splits, one‑hot encoded to 17 bits) |
 | `baselines.py` | Reference learners: majority label, Hamming nearest neighbour, ID3‑style decision tree |
 | `data/monks/` | MONK's problems as downloaded from the UCI ML Repository (CC BY 4.0) |
@@ -1522,6 +1628,8 @@ Random initialization no longer creates unsatisfiable neurons. Every neuron is g
 
 Pair‑flip search and random perturbations provide escape routes from local minima, combined with random restarts. These were implemented correctly from the start, but a separate bug in the single‑flip selection rule (see Step 10) could mask the "stuck" state with an infinite oscillation, so the escape routes never got invoked when it mattered most. Fixed in Step 10 by scoring single flips the same way pair flips already were: by true effect on total loss, not by an error‑row vote count.
 
+**Update (Steps 35–36):** `train()` still stops early on harder tasks, mostly on plateaus rather than in true local optima. Neuron mask rewrites (`search.py`) get past most of them: 39/120 exact MONK‑2 fits against 0/120, and 38/65 exact fits on the larger tasks of Step 36 against 13/65.
+
 ### 3. XOR / parity failure ✅ Fixed, verified
 
 The network learns XOR (n=2) and parity (n=3) in two‑layer configurations. This is backed by actual numbers, not just an architecture argument: 30/30 random seeds converge to zero training loss on the documented benchmark settings, `train_with_restarts`, full truth table (see Step 12; supersedes Step 10's 20/20 at a smaller sample size). Before the Step 10 fix, this same claim was checked and found to only hold 2/10 times for parity — worth remembering as a reminder to verify "should work" claims empirically, not just architecturally.
@@ -1530,7 +1638,7 @@ Parity(n=4) with the small `[4,4]` architecture was an open question (is it repr
 
 ### 4. Single output only 🔧 Planned
 
-The current network predicts a single Boolean value. Multi‑class / multi‑label output requires extending the output layer to a vector of OR gates.
+The current network predicts a single Boolean value. Multi‑class / multi‑label output requires extending the output layer to a vector of OR gates. (Still untouched as of Step 36.)
 
 ### 5. No regularization ✅ Implemented (Step 13)
 
@@ -1546,9 +1654,9 @@ Roughly in priority order — highest expected value for lowest conceptual risk 
 
 The one idea here that's specific to Boolean networks in a way real backprop can't exploit: represent each neuron's output *across the entire training set* as a single integer bitmask (or a NumPy bit array), and turn `forward()` for a whole layer into a handful of bitwise AND/OR/XOR operations over those masks instead of a Python loop over rows. This doesn't fix the `O(depth²)` resimulation cost from the comparison section above, but it collapses the dataset‑size dimension out of the complexity almost entirely — probably the biggest win for the least risk, and a natural fit for the "Scaling with NumPy" idea already below, made concrete.
 
-### 2. Cone‑of‑influence pruning
+### 2. Cone‑of‑influence pruning ⏹ Superseded (Steps 26–27, 36)
 
-`_sens_through_augmentation` currently resimulates through *every* downstream neuron regardless of whether it actually depends on the flipped signal. Many won't — their AND‑mask never touches that wire or its complement. Skipping neurons outside the cone of influence shrinks the constant factor without changing the algorithm's structure.
+*Superseded:* the backward pass no longer re‑simulates; Steps 26–27 replaced re‑simulation with the one‑pass exact backward pass, and Step 36 shows its remaining cost is the dense weight scans (see item 8), not wasted downstream work. Original note: `_sens_through_augmentation` currently resimulates through *every* downstream neuron regardless of whether it actually depends on the flipped signal. Many won't — their AND‑mask never touches that wire or its complement. Skipping neurons outside the cone of influence shrinks the constant factor without changing the algorithm's structure.
 
 ### 3. Boolean regularization ✅ Done (Step 13), follow‑ups remain
 
@@ -1561,22 +1669,32 @@ The basic penalty works (see Step 13). Tried and rejected in Step 15: total‑in
 
 Extend the final layer from a single OR gate to a vector of OR gates — one per output class, for multi‑label Boolean classification.
 
-### 5. Simultaneous weight updates (batch flips)
+### 5. Simultaneous weight updates (batch flips) 🔶 Partly done (Step 35)
 
-Aggregate over several error rows and flip more than one beneficial weight per step. One caution carried over directly from Step 10: if several weights are flipped together, they need to be scored by their *combined* effect on true loss, not by summing individual single‑flip scores — two individually‑good flips aren't guaranteed to still be good together, for exactly the reason Step 10 exists.
+*Partly done:* a neuron mask rewrite (Step 35) changes any number of one neuron's weights at once, scored by their exact combined effect, which is the caution below. Changing several neurons in one step is still open. Original note: Aggregate over several error rows and flip more than one beneficial weight per step. One caution carried over directly from Step 10: if several weights are flipped together, they need to be scored by their *combined* effect on true loss, not by summing individual single‑flip scores — two individually‑good flips aren't guaranteed to still be good together, for exactly the reason Step 10 exists.
 
 ### 6. Stochastic minibatch training
 
 Use random subsets of error rows to compute derivative counts, improving scalability to larger datasets. Pairs naturally with idea #1 (bit‑packing) if the minibatch itself is represented as a bitmask.
 
+*Now relevant (Step 36):* a rewrite step's cost grows about linearly with rows past ~2,000 (5 → 31 ms from 2,000 to 32,000 rows), almost all of it in the mask search, and 37‑mux fits 8,000 rows but not 32,000 within 240 s. Scoring candidate literals on a sample of rows is the natural form here.
+
 ### 7. A genuinely O(depth) exact backward pass ✅ Mostly done (Steps 26–27)
 
-`backward_packed()` is now the one‑pass chain rule plus exact stem analysis. Its cost is the one‑pass sweep plus local work at reconvergent fan‑out, within about 2× of the one‑pass rule and 11× faster than re‑simulation at width 32, depth 8. What stays open is a worst‑case bound. A stem's trace never runs past its immediate post‑dominator, but in trained networks that is usually the output OR (Step 29). In practice traces are short: 78–86% of first‑layer stems settle within two layers.
+`backward_packed()` is now the one‑pass chain rule plus exact stem analysis. Its cost is the one‑pass sweep plus local work at reconvergent fan‑out, within about 2× of the one‑pass rule and 11× faster than re‑simulation at width 32, depth 8. What stays open is a worst‑case bound. A stem's trace never runs past its immediate post‑dominator, but in trained networks that is usually the output OR (Step 29). In practice traces are short: 78–86% of first‑layer stems settle within two layers. Step 32 gives a bound of `k + 1` layers for stage chains with narrow necks. Step 36 adds that in practice tracing is not the cost: on networks up to 4,116 neurons with fan‑out up to 84, traces run 1.3–5.1 layers and take about 2% of the backward pass. A worst‑case bound for general networks is still open.
+
+### 8. Sparse weight storage (new, Step 36)
+
+Each layer stores a dense input × output weight list, and the forward pass and backward bookkeeping scan every slot. From width 128 up those scans are 70–96% of the backward pass, while trained and random sparse networks set only a few weights per neuron. Keeping each neuron's set literals, updated on every flip and rewrite, would make these passes proportional to the set weights. This is the main backward‑pass cost left.
+
+### 9. Faster mask search (new, Step 36)
+
+The greedy mask search is 52–92% of a rewrite step. Ways to cut it: only score literals that disagree with some target row, keep popcounts between steps for neurons whose inputs didn't change, or score on a sample of rows (item 6). A sparser default init for many inputs (about 3 literals per neuron, density `3/n`) also keeps networks over 512 inputs from starting dead.
 
 ### Also still on the list
 
 - **Theoretical analysis:** relate training dynamics to PAC learning bounds and Boolean circuit complexity; compare empirically with published Boolean‑variation backprop (XNOR‑gate neurons).
-- **SAT solver fallback:** when the learner gets stuck on a genuinely hard function, finding a zero‑loss weight configuration is equivalent to a SAT problem — a SAT solver could serve as a last‑resort fallback.
+- **SAT solver fallback ⛔ Dropped (after Step 35):** when the learner gets stuck on a genuinely hard function, finding a zero‑loss weight configuration is equivalent to a SAT problem — a SAT solver could serve as a last‑resort fallback. Dropped for two reasons. It would hand the hard part to an outside solver instead of the Boolean derivatives, which defeats the purpose of Boolean backprop. And it may not scale: each call is NP‑hard in the worst case, with unpredictable run time, and the number of calls grows with the network. Step 34 still uses SAT, but only to check which shapes *can* represent a function, never to train. Neuron mask rewrites (Steps 35–36) took over the role this fallback was meant to fill.
 
 ---
 
@@ -1590,9 +1708,9 @@ This project independently reconstructed ideas from several established fields. 
 
 - **Boolean circuit complexity:** The theoretical study of how many gates are needed to compute functions. Our layer width `L` directly maps to circuit width. Known results (e.g., XOR requiring depth 2) directly predict our network's failures and successes.
 
-- **Quine-McCluskey algorithm:** A classical method for minimizing Boolean expressions (finding the simplest SOP representation). This is the "ideal" version of what our learner is trying to do — exploring the connection could yield a smarter search strategy.
+- **Quine-McCluskey algorithm:** A classical method for minimizing Boolean expressions (finding the simplest SOP representation). This is the "ideal" version of what our learner is trying to do — exploring the connection could yield a smarter search strategy. (Step 35's mask rewrites are a step in this direction: each picks a neuron's term by a greedy cover of the rows it should fire on, much like the covering stage of Quine–McCluskey.)
 
-- **Satisfiability (SAT) solvers:** When the learner gets stuck, the problem of finding a weight configuration that achieves zero training loss is equivalent to a SAT problem. A SAT solver could be used as a fallback when greedy search fails.
+- **Satisfiability (SAT) solvers:** When the learner gets stuck, the problem of finding a weight configuration that achieves zero training loss is equivalent to a SAT problem. A SAT solver could be used as a fallback when greedy search fails. (Used in Step 34 only to test whether shapes can represent a function; as a training fallback it was dropped, see "Also still on the list".)
 
 - **Probably Approximately Correct (PAC) learning:** A formal framework for analyzing how many training examples are needed to learn a Boolean function with high probability. The theoretical guarantees of PAC learning would directly tell us how much data we need for our learner to generalize.
 

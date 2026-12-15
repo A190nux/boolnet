@@ -276,33 +276,15 @@ def _neurons(net):
     return out + [('out', None)]
 
 
-def _forward_with(net, pd, k, j, values):
-    """Output mask when neuron j of layer k takes the row mask `values`
-    (k = 'out': `values` is the output itself)."""
-    if k == 'out':
-        return values
-    full = pd.full
-    raw = pd.aug_masks[:net.n_inputs]
-    outs = []
-    for kk in range(len(net.layers)):
-        sig = raw if kk == 0 else net._signals(kk, outs, raw)
-        aug = sig + [~s & full for s in sig]
-        o = net._eval_layer(kk, aug, full)
-        if kk == k:
-            o = list(o)
-            o[j] = values
-        outs.append(o)
-    y = 0
-    for jj, w in enumerate(net.out_w):
-        if w:
-            y |= outs[-1][jj]
-    return y
-
-
 def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs):
     """Greedy: the set of literal indices whose AND (or OR) agrees with the
-    most rows of req1 (want 1) and req0 (want 0). Tries a greedy build from
-    the empty mask and a local search from `current`; returns (mask, score)."""
+    most rows of req1 (want 1) and req0 (want 0). Hill-climbs by single
+    literal additions and removals (the best strict gain each time, first in
+    literal order on ties) from the empty mask and from `current`; returns
+    the better (mask, score). Additions are scored incrementally: one AND /
+    OR with the literal and two popcounts."""
+    req0 = req0 & full
+
     def value(mask):
         if is_and:
             v = full
@@ -314,59 +296,72 @@ def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs):
                 v |= lits[i]
         return v
 
-    def score(v):
-        return (req1 & v).bit_count() + (req0 & ~v).bit_count()
-
-    def ok(mask, i):
-        p = forbid_pairs.get(i)
-        return p is None or p not in mask
-
     def climb(mask):
         mask = set(mask)
         v = value(mask)
-        s = score(v)
+        s = (req1 & v).bit_count() + (req0 & ~v).bit_count()
         while True:
-            best_gain, best_move = 0, None
+            best_gain, best_i = 0, None
+            # removals: the value without literal i, via prefix/suffix
+            order = sorted(mask)
+            without = {}
+            if order:
+                pre = [full if is_and else 0]
+                for i in order:
+                    pre.append((pre[-1] & lits[i]) if is_and else (pre[-1] | lits[i]))
+                suf = full if is_and else 0
+                for t in range(len(order) - 1, -1, -1):
+                    without[order[t]] = (pre[t] & suf) if is_and else (pre[t] | suf)
+                    suf = (suf & lits[order[t]]) if is_and else (suf | lits[order[t]])
             for i in range(len(lits)):
                 if i in mask:
-                    trial = mask - {i}
-                elif ok(mask, i):
-                    trial = mask | {i}
+                    w = without[i]
+                    g = ((req1 & w).bit_count() + (req0 & ~w).bit_count()) - s
                 else:
-                    continue
-                g = score(value(trial)) - s
+                    p = forbid_pairs.get(i)
+                    if p is not None and p in mask:
+                        continue
+                    if is_and:
+                        lost = v & ~lits[i]             # rows switched off
+                        g = (req0 & lost).bit_count() - (req1 & lost).bit_count()
+                    else:
+                        won = lits[i] & ~v              # rows switched on
+                        g = (req1 & won).bit_count() - (req0 & won).bit_count()
                 if g > best_gain:
-                    best_gain, best_move = g, trial
-            if best_move is None:
+                    best_gain, best_i = g, i
+            if best_i is None:
                 return mask, s
-            mask, s = best_move, s + best_gain
+            if best_i in mask:
+                mask.discard(best_i)
+                v = without[best_i]
+            else:
+                mask.add(best_i)
+                v = (v & lits[best_i]) if is_and else (v | lits[best_i])
+            s += best_gain
 
     a = climb(set())
     b = climb(set(current))
     return max(a, b, key=lambda t: t[1])
 
 
-def best_rewrite(net, pd, k, j):
+def best_rewrite(net, pd, k, j, cache=None):
     """(new loss, mask) for the best greedy rewrite of one neuron's mask
     (k = 'out': the output OR's selection out_w), or None if the neuron has
-    no say on any row."""
+    no say on any row. `cache` = (sens, aug_inputs, outputs, output mask)
+    from rewrite_cache(); computed here if not given."""
+    if cache is None:
+        cache = rewrite_cache(net, pd)
+    sens_all, aug, outs, base = cache
     full = pd.full
-    y = pd.y_mask
-    base = net.forward_packed(pd)
-    wrong = base ^ y
+    wrong = base ^ pd.y_mask
     if k == 'out':
-        lits = [None] * len(net.out_w)
-        aug, outs = net._forward_cache(pd)
         lits = list(outs[-1])
-        cur_val = base
-        sens = full
-        is_and = False
+        cur_val, sens, is_and = base, full, False
         current = {i for i, w in enumerate(net.out_w) if w}
         forbid = {}
     else:
-        aug, outs = net._forward_cache(pd)
         cur_val = outs[k][j]
-        sens = _forward_with(net, pd, k, j, cur_val ^ full) ^ base
+        sens = sens_all[k][j]
         if not sens:
             return None
         lits = aug[k]
@@ -384,6 +379,50 @@ def best_rewrite(net, pd, k, j):
     return new_loss, mask
 
 
+def rewrite_cache(net, pd, stats=None):
+    """Everything a rewrite step needs, from one exact backward pass (which
+    includes the forward pass): every neuron's sensitivity, every layer's
+    augmented inputs and outputs, and the network output."""
+    sens, aug, outs = net.neuron_sensitivities(pd, stats)
+    y = 0
+    for j, w in enumerate(net.out_w):
+        if w:
+            y |= outs[-1][j]
+    return sens, aug, outs, y
+
+
+def brute_sensitivities(net, pd):
+    """The definition of neuron sensitivity, computed the slow way: flip
+    each hidden neuron on every row and re-simulate the layers after it
+    (README Step 36). Same result as net.neuron_sensitivities(); used to
+    check it and to time it against the one-pass backward."""
+    full = pd.full
+    raw = pd.aug_masks[:net.n_inputs]
+    aug, outs = net._forward_cache(pd)
+
+    def final(outputs):
+        y = 0
+        for j, w in enumerate(net.out_w):
+            if w:
+                y |= outputs[-1][j]
+        return y
+
+    base = final(outs)
+    last = len(net.layers) - 1
+    sens = []
+    for k in range(last + 1):
+        sk = []
+        for j in range(net.layer_widths[k]):
+            o = [list(x) for x in outs[:k + 1]]
+            o[k][j] = ~o[k][j] & full
+            for k2 in range(k + 1, last + 1):
+                sig = net._signals(k2, o, raw)
+                o.append(net._eval_layer(k2, sig + [~x & full for x in sig], full))
+            sk.append((final(o) ^ base) & full)
+        sens.append(sk)
+    return sens
+
+
 def _apply_mask(net, k, j, mask):
     if k == 'out':
         net.out_w = [int(i in mask) for i in range(len(net.out_w))]
@@ -393,12 +432,21 @@ def _apply_mask(net, k, j, mask):
         layer.W[i][j] = int(i in mask)
 
 
-def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30):
+def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
+                   max_time=None, profile=None):
     """Each step computes the best greedy mask rewrite of every neuron and
     applies the best one if it lowers the loss. When none does, flip `kick`
     random safe weights and continue; after `patience` kicks without a new
-    best, restart the kicks from the best state."""
+    best, restart the kicks from the best state.
+
+    max_time: also stop after this many seconds (README Step 36; runs are
+    then not reproducible step for step). profile: a dict that collects the
+    time spent in the backward pass ('sens_s'), the mask searches
+    ('masks_s') and everything else, the number of sensitive neurons scored
+    ('scored'), and the backward pass's signal and stem counts."""
     rng = random.Random(seed)
+    clock = time.perf_counter
+    t_start = clock()
     r = Result()
     wids = list(net.all_weight_ids())
     loss = errors_mask(net, pd).bit_count()
@@ -407,15 +455,26 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30):
     for step in range(1, max_steps + 1):
         if loss == 0:
             break
+        if max_time is not None and clock() - t_start > max_time:
+            break
         r.steps = step
         cand = None
+        t0 = clock()
+        cache = rewrite_cache(net, pd, profile)
+        t1 = clock()
         for k, j in _neurons(net):
-            res = best_rewrite(net, pd, k, j)
+            res = best_rewrite(net, pd, k, j, cache)
             if res is None:
                 continue
+            if profile is not None:
+                profile['scored'] = profile.get('scored', 0) + 1
             nl, mask = res
             if nl < loss and (cand is None or nl < cand[0]):
                 cand = (nl, k, j, mask)
+        if profile is not None:
+            profile['sens_s'] = profile.get('sens_s', 0) + t1 - t0
+            profile['masks_s'] = profile.get('masks_s', 0) + clock() - t1
+            profile['steps'] = profile.get('steps', 0) + 1
         if cand is not None:
             nl, k, j, mask = cand
             _apply_mask(net, k, j, mask)

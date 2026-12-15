@@ -1573,6 +1573,7 @@ def train(
     max_neutral: int  = 100,
     margin:     bool  = False,
     max_stuck:  int   = 5,
+    max_time:   float = None,
 ) -> BooleanNetwork:
     """
     Train using Boolean backpropagation.
@@ -1620,7 +1621,14 @@ def train(
     `max_stuck` is how many consecutive random perturbations are tried
     without improvement before giving up (default 5, the original value).
     Raising it was the biggest single lever for fitting MONK-2 (Step 23).
+
+    `max_time` (seconds; default None = no limit) also ends training,
+    between steps, once that much wall time has passed — the best state is
+    still restored (README Step 36). A run cut short this way depends on
+    machine speed, so it is not reproducible step for step.
     """
+    import time as _time
+    t_start = _time.perf_counter()
     rng = random.Random(seed)
     best_state, best_obj = None, float('inf')
     packed = as_packed(train_data)   # pack once; all loss evals use it
@@ -1643,6 +1651,8 @@ def train(
         print(f"{'='*64}")
 
     for step in range(1, max_steps + 1):
+        if max_time is not None and _time.perf_counter() - t_start > max_time:
+            break
         loss = compute_loss(net, packed)
         if verbose:
             reg = f"  |  active weights {net.complexity()}" if lam else ""

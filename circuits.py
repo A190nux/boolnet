@@ -276,8 +276,17 @@ class Circuit:
                             cons[l][q].append((k, j, ip, ineg))
         return cons
 
+    def neuron_sensitivities(self, pd: PackedData, stats: dict = None):
+        """Exact sensitivity of the output to every neuron (README Step 36):
+        sens[k][j] = rows where flipping neuron j of layer k changes the
+        network output (0 for a last-layer neuron the output doesn't read).
+        The same backward sweep as backward_packed(), without the per-weight
+        derivatives. Returns (sens, aug_inputs, outputs) — the forward cache
+        comes for free."""
+        return self.backward_packed(pd, None, stats, _sens_only=True)
+
     def backward_packed(self, pd: PackedData, rows: int = None,
-                        stats: dict = None) -> dict:
+                        stats: dict = None, _sens_only: bool = False) -> dict:
         """Exact {weight_id: row mask of ∂f/∂w = 1} (README Steps 27, 30-31).
 
         One backward sweep over layers. A hidden neuron's sensitivity is the
@@ -292,6 +301,9 @@ class Circuit:
         if rows is None:
             rows = full
         if pd.n_rows == 0 or rows == 0:
+            if _sens_only:
+                aug_inputs, outputs = self._forward_cache(pd)
+                return [[0] * w for w in self.layer_widths], aug_inputs, outputs
             return {}
         last = len(self.layers) - 1
         aug_inputs, outputs = self._forward_cache(pd)
@@ -389,6 +401,8 @@ class Circuit:
                             k, (q,), flag, ctx, stats, log)
                     sk.append(chain)
                 sens[k] = sk
+            if _sens_only:
+                continue
             layer = self.layers[k]
             is_and = layer.kind == 'and'
             x_in = aug_inputs[k]
@@ -410,6 +424,8 @@ class Circuit:
                     if d:
                         derivs[('layer', k, i, j)] = d
 
+        if _sens_only:
+            return sens, aug_inputs, outputs
         L = len(h_last)
         for j in range(L):
             others = 0

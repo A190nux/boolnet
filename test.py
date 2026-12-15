@@ -1,5 +1,5 @@
 """
-test.py — Twenty-one investigations, each producing numbers to fold back into the README:
+test.py — Twenty-two investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -25,6 +25,7 @@ test.py — Twenty-one investigations, each producing numbers to fold back into 
  19. A hand-built exact MONK-2 chain: does training find it (representation vs search)?
  20. SAT: which shapes can represent MONK-2 exactly (needs python-sat, in .venv)?
  21. Better search on MONK-2: diagnosis of where train() stops; tabu, annealing, mask rewrites.
+ 22. Rewrites at scale: cost per step, the backward pass under fan-out, larger tasks.
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -1877,6 +1878,270 @@ def run_search_section(seeds=range(20)):
     print()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 22. Rewrites at scale: cost per step, the backward pass under fan-out,
+#     and accuracy on tasks larger than MONK's
+# ─────────────────────────────────────────────────────────────────────────────
+
+SCALE_SECS = 20          # rewrite run per cost point (A)
+SCALE_CAP = 240          # wall-time cap per accuracy run, both methods (C)
+
+# (A) one axis varied at a time from the base: 64 inputs, student [32,16],
+# 2,000 training rows of a [16,8] teacher.
+SCALE_AXES = [
+    ("rows", [500, 2000, 8000, 32000]),
+    ("width", [8, 16, 32, 64, 128]),
+    ("depth", [2, 3, 4, 6]),
+    ("inputs", [32, 64, 128, 256, 512]),
+]
+
+# (C) name, task, size, train rows, test rows (None = rest of domain), student
+SCALE_TASKS = [
+    ("11-mux", "mux", 3, 256, None, [8]),
+    ("11-mux", "mux", 3, 256, None, [16, 8]),
+    ("20-mux", "mux", 4, 2000, 10000, [16]),
+    ("20-mux", "mux", 4, 2000, 10000, [32, 16]),
+    ("20-mux", "mux", 4, 8000, 10000, [32, 16]),
+    ("37-mux", "mux", 5, 8000, 10000, [32]),
+    ("37-mux", "mux", 5, 8000, 10000, [64, 32]),
+    ("37-mux", "mux", 5, 32000, 10000, [64, 32]),
+    ("teacher 64 in [16,8]", "teacher", 64, 1000, 5000, [16, 8]),
+    ("teacher 64 in [16,8]", "teacher", 64, 1000, 5000, [32, 16]),
+    ("teacher 64 in [16,8]", "teacher", 64, 4000, 5000, [32, 16]),
+    ("teacher 128 in [32,16]", "teacher", 128, 4000, 5000, [32, 16]),
+    ("teacher 128 in [32,16]", "teacher", 128, 4000, 5000, [64, 32]),
+]
+
+
+def _scale_data(kind, size, n_train, n_test, seed):
+    import tasks
+    if kind == "mux":
+        if n_test is None:
+            n_test = 2 ** (size + 2 ** size) - n_train
+        tr, te = tasks.multiplexer(size, n_train, n_test, seed=seed)
+        return size + 2 ** size, tr, te
+    widths = [16, 8] if size <= 64 else [32, 16]
+    tr, te, _ = tasks.teacher_task(size, widths, n_train, n_test, seed=seed)
+    return size, tr, te
+
+
+def _students(widths):
+    return [('and', w, False) for w in widths]
+
+
+def _scale_cost_job(job):
+    import search
+    axis, value, seed = job
+    n, rows, widths = 64, 2000, [32, 16]
+    if axis == "rows":
+        rows = value
+    elif axis == "width":
+        widths = [value, max(1, value // 2)]
+    elif axis == "depth":
+        widths = [32] * (value - 1) + [16]
+    else:
+        n = value
+    _, tr, _ = _scale_data("teacher", n, rows, 10, seed)
+    pd = PackedData(tr)
+    net = Circuit(n, _students(widths), seed=seed)
+    p = {}
+    t0 = time.perf_counter()
+    r = search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4,
+                              patience=100, max_time=SCALE_SECS, profile=p)
+    total = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    brute = search.brute_sensitivities(net, pd)
+    t_brute = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    exact = net.neuron_sensitivities(pd)[0] == brute
+    t_back = time.perf_counter() - t0
+    st = p["steps"]
+    return axis, value, seed, {
+        "ms_step": 1e3 * total / st, "ms_sens": 1e3 * p["sens_s"] / st,
+        "ms_masks": 1e3 * p["masks_s"] / st, "scored": p.get("scored", 0) / st,
+        "stems": p.get("stems", 0) / max(1, p.get("signals", 0)),
+        "train": 1 - r["best"] / len(tr), "exact": exact,
+        "ms_brute": 1e3 * t_brute, "ms_back": 1e3 * t_back}
+
+
+def _stress_job(job):
+    import search
+    import tasks
+    w, d, seed = job
+    pd = PackedData(tasks.random_rows(32, 2000, seed=seed))
+    net = tasks.sparse_net(32, [16] + [w] * d + [4], fanin=2, seed=seed, outputs=1)
+    reps = 3
+    t0 = time.perf_counter()
+    for _ in range(reps):
+        net._forward_cache(pd)
+    t_fwd = (time.perf_counter() - t0) / reps
+    t0 = time.perf_counter()
+    for _ in range(reps):
+        net._consumers()
+        [[[i for i in range(L.input_width) if L.W[i][j]] for j in range(L.output_width)]
+         for L in net.layers]
+    t_scan = (time.perf_counter() - t0) / reps
+    st = {}
+    t0 = time.perf_counter()
+    for _ in range(reps):
+        sens = net.neuron_sensitivities(pd, st)[0]
+    t_back = (time.perf_counter() - t0) / reps
+    n_neur = sum(net.layer_widths)
+    exact, t_brute = None, None
+    if n_neur <= 1100:
+        t0 = time.perf_counter()
+        exact = search.brute_sensitivities(net, pd) == sens
+        t_brute = time.perf_counter() - t0
+    cons = net._consumers()
+    fan = [len(cons[k][q]) for k in range(len(net.layers) - 1) for q in range(net.layer_widths[k])]
+    return w, d, seed, {
+        "neurons": n_neur, "fanout": sum(fan) / len(fan), "maxfan": max(fan),
+        "stems": st.get("stems", 0) / max(1, st.get("signals", 0)),
+        "levels": st.get("levels", 0) / max(1, st.get("stems", 0)),
+        "live": sum(x != 0 for l in sens for x in l),
+        "ms_back": 1e3 * t_back, "ms_dense": 1e3 * (t_fwd + t_scan),
+        "ms_brute": None if t_brute is None else 1e3 * t_brute, "exact": exact}
+
+
+def _scale_acc_job(job):
+    import search
+    i, method, seed = job
+    name, kind, size, n_train, n_test, widths = SCALE_TASKS[i]
+    n, tr, te = _scale_data(kind, size, n_train, n_test, seed)
+    pd = PackedData(tr)
+    net = Circuit(n, _students(widths), seed=seed)
+    t0 = time.perf_counter()
+    if method == "rewrite":
+        r = search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4,
+                                  patience=100, max_time=SCALE_CAP)
+        steps = r["steps"]
+    else:
+        train(net, pd, verbose=False, seed=seed, max_stuck=50, max_steps=10 ** 6,
+              max_time=SCALE_CAP)
+        steps = None
+    dt = time.perf_counter() - t0
+    err = search.errors_mask(net, pd).bit_count()
+    return i, method, seed, {
+        "train": 1 - err / len(tr), "fit": err == 0,
+        "test": 1 - compute_loss(net, PackedData(te)) / len(te),
+        "time_s": dt, "steps": steps,
+        "fit_s": r["fit_s"] if method == "rewrite" else None}
+
+
+def run_scale_section(seeds=range(5)):
+    print("=" * 78)
+    print("22. REWRITES AT SCALE: COST, FAN-OUT, AND TASKS LARGER THAN MONK'S")
+    print("=" * 78)
+
+    print(f"\n  A. Cost of a rewrite step during real runs ({SCALE_SECS} s each, 2 seeds)")
+    print("     Base: 64 inputs, student [32,16], 2,000 rows of a random [16,8]")
+    print("     teacher; one axis varied at a time. 8 runs in parallel.")
+    jobs = [(a, v, s) for a, vs in SCALE_AXES for v in vs for s in (0, 1)]
+    res = _parallel_map(_scale_cost_job, jobs, processes=8, label="cost runs")
+    by = {}
+    for a, v, s, r in res:
+        by.setdefault((a, v), []).append(r)
+    print(f"    {'axis':7s} {'value':>6s} {'ms/step':>8s} {'backward':>9s} {'masks':>8s}"
+          f" {'scored':>7s} {'ms/neur':>8s} {'stems':>6s} {'train':>6s}"
+          f" {'exact':>6s} {'brute/back':>11s}")
+    for a, vs in SCALE_AXES:
+        for v in vs:
+            rs = by[(a, v)]
+            m = lambda k: sum(r[k] for r in rs) / len(rs)
+            print(f"    {a:7s} {v:6d} {m('ms_step'):8.2f} {m('ms_sens'):9.2f} {m('ms_masks'):8.2f}"
+                  f" {m('scored'):7.1f} {m('ms_masks') / max(m('scored'), 1e-9):8.3f}"
+                  f" {100 * m('stems'):5.1f}% {100 * m('train'):5.1f}%"
+                  f" {str(all(r['exact'] for r in rs)):>6s} {m('ms_brute') / m('ms_back'):10.1f}×")
+    print("     backward / masks: ms per step in the exact backward pass (it includes")
+    print("     the forward pass) and in the greedy mask searches; scored: neurons with")
+    print("     a nonzero sensitivity, whose masks are searched; ms/neur: mask search")
+    print("     per scored neuron; stems: share of signals whose flip reaches two live")
+    print("     readers on some row (traced); train: best accuracy reached; exact: the")
+    print("     backward pass equals brute-force re-simulation on the final net;")
+    print("     brute/back: how much slower brute force is.")
+
+    print("\n  B. The backward pass under fan-out and depth: random live AND/OR nets")
+    print("     (fan-in 2, layers [16, w × d, 4], output reads one neuron, 32 inputs,")
+    print("     2,000 rows, 3 seeds).")
+    jobs = [(w, d, s) for w in (8, 32, 128, 512) for d in (2, 4, 8) for s in range(3)]
+    res = _parallel_map(_stress_job, jobs, processes=8, label="nets")
+    by = {}
+    for w, d, s, r in res:
+        by.setdefault((w, d), []).append(r)
+    print(f"    {'w':>4s} {'d':>2s} {'neurons':>8s} {'fan-out':>8s} {'max':>5s} {'stems':>6s}"
+          f" {'levels':>7s} {'live':>5s} {'backward':>9s} {'dense':>6s} {'brute':>10s} {'exact':>6s}")
+    for (w, d), rs in by.items():
+        m = lambda k: sum(r[k] for r in rs) / len(rs)
+        br = [r["ms_brute"] for r in rs if r["ms_brute"] is not None]
+        ex = [r["exact"] for r in rs if r["exact"] is not None]
+        print(f"    {w:4d} {d:2d} {rs[0]['neurons']:8d} {m('fanout'):8.1f} {max(r['maxfan'] for r in rs):5d}"
+              f" {100 * m('stems'):5.1f}% {m('levels'):7.1f} {m('live'):5.0f}"
+              f" {m('ms_back'):7.1f}ms {100 * m('ms_dense') / m('ms_back'):5.0f}%"
+              f" {(f'{sum(br) / len(br):8.0f}ms' if br else '—'):>10s}"
+              f" {(str(all(ex)) if ex else '—'):>6s}")
+    print("     fan-out: mean readers per hidden neuron (max: the largest); stems: share")
+    print("     of signals traced; levels: layers traced per stem; live: neurons with a")
+    print("     nonzero sensitivity; dense: share of the backward time spent scanning")
+    print("     the dense weight lists (forward pass, readers, required literals).")
+
+    print(f"\n  C. Accuracy on larger tasks: rewrites vs train() (max_stuck=50), both")
+    print(f"     capped at {SCALE_CAP} s of wall time, {len(list(seeds))} seeds (data and init).")
+    jobs = [(i, m, s) for i in range(len(SCALE_TASKS)) for m in ("train()", "rewrite")
+            for s in seeds]
+    jobs.sort(key=lambda j: (SCALE_TASKS[j[0]][3], j[1] == "train()"), reverse=True)
+    res = _parallel_map(_scale_acc_job, jobs, label="runs")
+    by = {}
+    for i, m, s, r in res:
+        by.setdefault((i, m), []).append(r)
+    print(f"    {'task':24s} {'rows':>6s} {'student':>9s} {'method':8s} {'fit':>4s}"
+          f" {'train':>6s} {'test':>13s} {'s/run':>6s} {'s to fit':>8s}")
+    for i, (name, kind, size, n_train, n_test, widths) in enumerate(SCALE_TASKS):
+        for m in ("train()", "rewrite"):
+            rs = by[(i, m)]
+            te, se = _mean_se([r["test"] for r in rs])
+            fs = sorted(r["fit_s"] for r in rs if r["fit_s"] is not None)
+            print(f"    {name if m == 'train()' else '':24s} {(n_train if m == 'train()' else ''):>6}"
+                  f" {(str(widths) if m == 'train()' else ''):>9s} {m:8s}"
+                  f" {sum(r['fit'] for r in rs):2d}/{len(rs)}"
+                  f" {100 * sum(r['train'] for r in rs) / len(rs):5.1f}%"
+                  f" {100 * te:5.1f} ± {100 * se:3.1f}"
+                  f" {sum(r['time_s'] for r in rs) / len(rs):6.0f}"
+                  f" {(f'{fs[len(fs) // 2]:.0f}' if fs else '—'):>8s}")
+    print("     11-mux test = the other 1,792 rows of its domain; other tests are")
+    print("     disjoint random rows. s to fit: median over rewrite runs that fit.")
+    run_scale_density_section()
+
+
+def _density_job(job):
+    import search
+    n, dens, seed = job
+    _, tr, te = _scale_data("teacher", n, 4000, 5000, seed)
+    pd = PackedData(tr)
+    net = Circuit(n, _students([32, 16]), seed=seed, density=dens)
+    p = {}
+    r = search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4,
+                              patience=100, max_time=60, profile=p)
+    return n, dens, seed, {"train": 1 - r["best"] / len(tr),
+                           "test": 1 - compute_loss(net, PackedData(te)) / len(te),
+                           "scored": p.get("scored", 0) / p["steps"]}
+
+
+def run_scale_density_section():
+    print("\n  D. Many inputs: the default init (density 0.05) against density 3/n")
+    print("     (teacher [16,8] or [32,16], 4,000 rows, student [32,16], 60 s, 2 seeds).")
+    jobs = [(n, d, s) for n in (128, 256, 512) for d in (0.05, 3 / n) for s in (0, 1)]
+    res = _parallel_map(_density_job, jobs, processes=12, label="runs")
+    print(f"    {'inputs':>6s} {'density':>8s} {'train':>12s} {'test':>12s} {'scored/step':>12s}")
+    for k in range(0, len(res), 2):
+        (n, d, _, a), (_, _, _, b) = res[k], res[k + 1]
+        print(f"    {n:6d} {d:8.4f} {100 * a['train']:5.1f} {100 * b['train']:5.1f}"
+              f" {100 * a['test']:5.1f} {100 * b['test']:5.1f}"
+              f" {a['scored']:5.1f} {b['scored']:5.1f}")
+    print("     two seeds per cell. At density 0.05 a first-layer AND over 512 inputs")
+    print("     starts with about 51 literals: always 0, so no neuron has a sensitivity.")
+    print()
+
+
 if __name__ == "__main__":
     run_convergence_section()
     run_complexity_section()
@@ -1899,3 +2164,4 @@ if __name__ == "__main__":
     run_handbuilt_section()
     run_sat_section()
     run_search_section()
+    run_scale_section()
