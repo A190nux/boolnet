@@ -1207,6 +1207,121 @@ What this shows:
 
 ---
 
+### Step 33 — A hand‑built exact MONK‑2 chain: the remaining gap is search, not representation
+
+Step 32 left wide‑neck chains about 2.5 points behind on 3‑layer MONK‑2, with every chain *underfitting*: 80–82% train. That could mean the shape can't express MONK‑2, or that it can and training doesn't find it. To separate the two, this step builds an exact solution by hand and asks whether training reaches it.
+
+**The rule, checked.** MONK‑2's target is "exactly two of the six attributes take their first value". It holds on all 601 rows (169 train + 432 test), and a test checks it.
+
+**A construction** (`monk2_handbuilt.py`, every mask set by hand). Group the attributes into pairs (a1,a2), (a3,a4), (a5,a6). Each pair has a state: Z (neither at its first value), X (exactly one), D (both). "Exactly two of six" means the pair states are a permutation of (X, X, Z) or (D, Z, Z), six cases in all. Z and D are plain conjunctions of raw literals. X is an exclusive or, which one AND neuron can't express but an OR of two can. So:
+
+```
+stage 1  (6 AND)   f1¬f2   ¬f1f2   f3¬f4   ¬f3f4   f5¬f6   ¬f5f6
+neck     (3 OR)    X12 = h0 ∨ h1,   X34 = h2 ∨ h3,   X56 = h4 ∨ h5
+stage 2  (6 AND)   X12 X34 Z56   X12 Z34 X56   Z12 X34 X56   D12 Z34 Z56   Z12 D34 Z56   Z12 Z34 D56
+output   OR of the six
+```
+
+This is `stage_chain_spec(1, 2, 6, neck=3)`: k = 1, stage width 6, a 3‑bit neck, 486 weights of which 48 are set. That is inside Step 32's weight range (308–540), but at width 6 rather than the tested width 4. The net is exact on all 432 inputs and contradiction‑free, and its exact backward matches brute force (tests check all of this).
+
+**Two notes on the construction.**
+
+- It doesn't carry a running count. Every stage re‑reads the raw inputs, so the neck never has to remember how many attributes were first‑valued. It has to carry what an AND term can't form from raw literals: here, the three pair XORs. The suggestion that MONK‑2 needs two neck bits for a count of 0/1/2/more doesn't describe how this solution works. Whether a 2‑bit neck could also do it at some width is open.
+- I could not build one in the tested width‑4 shapes, and I can't prove that none exists. The scheme above needs 6 AND terms in each stage. My best attempts at 3 stages of width 4 came up one term short in the last stage. Settling representability for those shapes needs a SAT solver, and none was available here.
+
+**Does training find it?** (`test.py` section 19: 280 runs, MONK‑2's settings from Steps 26–32, `max_stuck=50`, 20 seeds.)
+
+```
+                                     start acc.         after training
+                                     train   test    fit    train    test         back to the hand-built weights
+A. random init (hand-built shape)    39.6%   35.5%   0/20   85.5%   72.7 ± 0.8
+B. hand-built, 0 flips              100.0%  100.0%  20/20  100.0%  100.0          20/20
+   1 flip                            96.0%   95.7%  20/20  100.0%  100.0          17/20
+   2 flips                           92.7%   93.1%  20/20  100.0%  100.0          13/20
+   4 flips                           84.8%   86.2%  20/20  100.0%  100.0          12/20
+   8 flips                           76.9%   79.1%  16/20   98.8%   97.7 ± 1.1     3/20
+   16 flips                          69.4%   71.1%   5/20   94.6%   90.7 ± 1.9     0/20
+   32 flips                          64.6%   67.8%   0/20   86.3%   76.6 ± 1.2     0/20
+   64 flips                          62.4%   66.4%   0/20   79.1%   70.0 ± 1.0     0/20
+```
+
+A third test (C) trained on all 432 inputs, with a longer budget of `max_stuck=200` and `max_steps=2000`, as a representability probe: any exact fit would prove the shape can express MONK‑2. **No shape fit, including the hand‑built shape, which can.** On the 432 inputs they were trained on, the results were 78.2% (k=1 w=4 b=2), 75.0% (w=4 b=4), 76.1% (w=4 b=4, 3 stages), 80.3% (the hand‑built shape) and 79.6% (shared [8,4,4]). So that probe says nothing about the width‑4 shapes. It does say that search fails even with the whole domain as training data.
+
+What this shows:
+
+- **The remaining gap in this shape is entirely search.** The shape represents MONK‑2 exactly, and training from random starts never finds that solution: 0/20 fits, 85.5% train and 72.7% test. That is about where the shared 3‑layer network sits (82.4 / 73.4).
+- **The exact solution sits in a narrow basin.** With up to 4 random flips, training always gets back to a perfect training fit, and usually to the very same weights. At 8 flips it still succeeds 16 times in 20. At 16 flips it succeeds 5 times, at 32 never. Beyond about 16 of 486 weights, the solution is invisible to Boolean backprop.
+- **Fits near the exact solution generalize.** Of the 117 runs in B that fit the training set, 113 are exact on all 432 inputs. The other 4 (one at 4 flips, three at 8) miss 3–8 of the 263 unseen inputs. The rounded 100.0 for 4 flips hides that one run. The test points lost in Steps 26–32 come from training stalling at local optima with poor training fits, not from overfitting.
+
+**Conclusion.** For MONK‑2 the bottleneck is search, not architecture. A wide‑neck chain with a provably exact and bounded backward pass can hold the exact function, but the greedy flip search (with pair search and perturbation) only finds it from within about 8–16 flips. Better search is the next lever, for example restarts, annealing‑style acceptance of worse flips, or larger coordinated moves. A wider architecture is not.
+
+---
+
+### Step 34 — SAT: which shapes can represent MONK‑2 at all?
+
+Step 33 showed one shape that can hold MONK‑2 but that training can't find its way into. This step asks the capacity question for every small shape. Can *any* setting of the shape's weights compute MONK‑2 exactly? A SAT solver answers that for certain. `sat_repr.py` writes the question as one Boolean formula and hands it to CaDiCaL (python‑sat, installed in the project's `.venv`):
+
+- every weight is a variable;
+- every neuron has a value variable on every input;
+- AND and OR gates are encoded exactly, and the no‑contradiction rule is a clause;
+- the output must equal the label.
+
+A model is a working network. UNSAT is a proof that no weight setting works. It is a measuring tool, not a learner, since it is given the whole target, and it stays Boolean throughout.
+
+**Making it tractable.**
+
+- **Symmetry breaking.** A layer's neurons are interchangeable, so they are required to appear sorted by their incoming weights. Any solution can be sorted that way, so this loses none.
+- **An exact reduction.** Exactness on the 64 inputs where every attribute not at its first value takes its *second* value is necessary for exactness on all 432. On those inputs every raw literal is `f_i`, `¬f_i` or a constant. So the shape restricted to them is the same shape over the six bits `f_i`, with constant neurons allowed (a neuron reading `f` and `¬f`). UNSAT there is therefore a proof for the full shape. A solution maps back to the 17 one‑hot inputs: an AND constant becomes `f_i ∧ (second value)`, an OR constant becomes the OR of all of the attribute's values. The mapped network is then checked on all 432 inputs.
+
+Without the reduction, even the Step 33 shape (known solvable) timed out after 5 minutes. With it, the solver solves it in 18 s.
+
+**Checks.**
+
+- The solver agrees with exhaustive search on all 2‑input functions.
+- Symmetry breaking changed no verdict on 200 random 4‑input targets across five multi‑layer shapes. Neither did starting from a subset of rows and adding counterexamples (256 three‑input targets, plus a unit test on multi‑layer shapes).
+- Controls: MONK‑2 as a flat DNF needs exactly 15 terms (15 SAT, 14 UNSAT), as its 15 essential prime implicants require.
+- The key UNSAT result below (2 stages, width 4, 2‑bit neck) was confirmed by three solvers: CaDiCaL 1.9.5, CaDiCaL 1.5.3 and Glucose 4.
+
+Solver time limits were enforced from outside, by killing the process, and a timeout is reported as *undecided*.
+
+**Results** (`test.py` section 20, run with `.venv/bin/python`): 81 shapes at 600 s each, then the 12 undecided ones below 356 weights again at 1 hour each.
+
+```
+Step 32's width-4 shapes for 3-layer MONK-2         #W    verdict
+  chain k=1 S=2 w=4 b=2                              308   UNSAT  (proof; 3 solvers)
+  chain k=1 S=2 w=4 b=4                              340   undecided after 1 h
+  chain k=2 S=2 w=4 b=2                              372   SAT
+  chain k=2 S=2 w=4 b=4                              404   SAT
+  chain k=1 S=3 w=4 b=2                              476   SAT
+  chain k=1 S=3 w=4 b=4                              540   SAT
+Step 30's one-bit chains (width 4)
+  chain k=1 S=2 w=4 b=1                              292   UNSAT
+  chain k=1 S=3 w=4 b=1                              444   SAT
+Shared networks of Steps 24-32
+  shared [8,4]    (the 2-layer MONK-2 case)          340   UNSAT
+  shared [8,4,4]  (the 3-layer MONK-2 case)          372   SAT
+Two-stage, k=1 chains with a 2-bit neck, by width
+  w=4: UNSAT    w=5: undecided (600 s)    w=6: SAT    w=7: SAT    w=8: SAT
+Smallest shapes
+  every stage chain with ≤ 266 weights               UNSAT  (all 24 proved, incl. flat DNFs up to 7 terms)
+  267-354 weights: 6 shapes undecided after 1 h, 11 proved UNSAT (incl. the 8-term flat DNF)
+  smallest solvable found: chain k=2 S=2 w=4 b=1     356   SAT
+  smallest solvable with k=1: chain S=2 w=5 b=4      425   SAT  (S=2 w=6 b=1: 438; S=3 w=4 b=1: 444)
+```
+
+The full 81‑row table, with solve times, is in section 20's output. In the six undecided shapes (2 stages k=2 w=3 with b=2/3, 4 stages k=1 w=2 with b=2, 2 stages k=1 w=4 with b=3/4, and 4 stages k=2 w=2 with b=2) the solver neither found a network nor a proof within an hour.
+
+What this shows:
+
+- **For most of Step 32's shapes, the 3‑layer MONK‑2 gap is search.** Four of the six width‑4 shapes can represent MONK‑2 exactly, and training reached only 75–81% train in them. One cannot: the 2‑stage, 2‑bit chain at 308 weights. Its −2.7 is at least partly a hard capacity limit. The 2‑stage 4‑bit chain (340 weights) is undecided.
+- **The 2‑layer shared network used for MONK‑2 since Step 24 can't represent MONK‑2.** No [8,4] network fits it; [8,4,4] can. The 2‑layer MONK‑2 numbers in Steps 24–32 were capacity‑limited, while the 3‑layer ones were not.
+- **Neck width is not what limits representation.** One‑bit necks suffice at width 6 (2 stages), at width 4 with 3 stages, and with two AND layers per stage at width 4. In a 1‑bit solution, the bit is 1 for every first‑value pattern with ≤1 or ≥4 first values and for some of the 2s and 3s, a coarse flag that the next stage refines from the raw inputs, not a count. Two‑bit necks work at width 6, and at width 4 with 3 stages or k = 2. They fail only in the narrowest 2‑stage shape. So Step 32's gains from wider necks came from making the exact solution *easier to find*, not from making it possible: at 3 stages and width 4, the one‑bit chain (Step 30) can already represent MONK‑2.
+- **The smallest stage chain that can represent MONK‑2 has between 267 and 356 weights.** Everything up to 266 is proved impossible. The smallest solvable chain found has 356 weights (two stages, each two AND layers of width 4, and a 1‑bit neck). Six shapes in between are undecided. For comparison, the shared 3‑layer network has 372 weights, and the flat 15‑term DNF 525.
+
+**Conclusion.** Search, not capacity, is the main obstacle in the shapes the experiments used. It is not the only one: the 2‑layer shared network and the smallest 2‑stage chain cannot represent MONK‑2 at all. The SAT tool now gives a certified baseline for any shape: whether a perfect fit exists, and if so, an explicit network to start a search from or to compare against.
+
+---
+
 ## How This Compares to Standard (Real‑Valued) Backprop
 
 **Why real backprop is a single, cheap pass.** Differentiation is linear: the multivariate chain rule says a total derivative is a *sum* of path contributions. That linearity is what lets standard backprop cache one local Jacobian per layer during the forward pass, then compose them backward with a single matrix multiply per layer — never touching the raw data again. Cost stays proportional to network size, `O(depth × width²)`, same order as the forward pass.
@@ -1241,6 +1356,10 @@ Three more scaling dimensions worth separating out:
 | `test.py` | Slower experiment harness that produces the README's numbers (section 5 uses all CPU cores) |
 | `circuits.py` | Generalized networks (Steps 30–32): masked OR layers, raw-input skips, reads of earlier layers, stage chains with neck skips or wide necks; exact stem-analysis backward for AND/OR gates on any layered DAG, settling traces on sets at cut layers |
 | `tests/test_circuits.py` | Circuit backward vs brute force (incl. neck skips and wide necks), all-AND Circuit = BooleanNetwork, the De Morgan OR/AND equivalence, stage-chain trace bounds, post-dominators and cut validation |
+| `monk2_handbuilt.py` | Step 33: a hand-built 2-stage wide-neck chain that computes MONK-2 exactly, and a helper to perturb it |
+| `tests/test_monk2_handbuilt.py` | The MONK-2 rule, the hand-built net's exactness, contradiction-freedom and exact backward |
+| `sat_repr.py` | Step 34: SAT encoding of "can this shape compute this function exactly?", with an exact 6-bit reduction for MONK-2 and per-solve time limits (needs python-sat, installed in `.venv`) |
+| `tests/test_sat_repr.py` | SAT encoder vs exhaustive search, symmetry breaking and counterexample refinement change no verdict, MONK-2 flat-DNF control (skipped without python-sat) |
 | `datasets.py` | Loader for the MONK's problems (official splits, one‑hot encoded to 17 bits) |
 | `baselines.py` | Reference learners: majority label, Hamming nearest neighbour, ID3‑style decision tree |
 | `data/monks/` | MONK's problems as downloaded from the UCI ML Repository (CC BY 4.0) |

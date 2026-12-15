@@ -1,5 +1,5 @@
 """
-test.py — Eighteen investigations, each producing numbers to fold back into the README:
+test.py — Twenty investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -22,6 +22,8 @@ test.py — Eighteen investigations, each producing numbers to fold back into th
  16. Stage chains with raw-input skips, and masked OR layers, vs shared networks and trees.
  17. Neck skips: stage chains whose later stages also read earlier stages' bits.
  18. Wide necks: stage chains whose stages pass on several bits.
+ 19. A hand-built exact MONK-2 chain: does training find it (representation vs search)?
+ 20. SAT: which shapes can represent MONK-2 exactly (needs python-sat, in .venv)?
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -1611,6 +1613,164 @@ def run_wide_neck_section(seeds=range(20)):
     print()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 19. A hand-built exact MONK-2 chain: representation vs search
+# ─────────────────────────────────────────────────────────────────────────────
+
+HB_FLIPS = [0, 1, 2, 4, 8, 16, 32, 64]
+HB_PROBES = [("chain k=1 w=4 b=2 (S=2)", lambda: stage_chain_spec(1, 2, 4, neck=2)),
+             ("chain k=1 w=4 b=4 (S=2)", lambda: stage_chain_spec(1, 2, 4, neck=4)),
+             ("chain k=1 w=4 b=4 (S=3)", lambda: stage_chain_spec(1, 3, 4, neck=4)),
+             ("chain k=1 w=6 b=3 (S=2)", lambda: stage_chain_spec(1, 2, 6, neck=3)),
+             ("shared [8,4,4]",          None)]
+
+
+def _hb_job(job):
+    from monk2_handbuilt import handbuilt_monk2, perturbed, SPEC
+    kind, arg, seed = job
+    train_data, test_data = load_monks(2)
+    if kind == "random":
+        net = Circuit(17, SPEC, seed=seed)
+        data, kw = train_data, {"max_stuck": 50}
+    elif kind == "perturbed":
+        net = perturbed(handbuilt_monk2(), arg, random.Random(1000 + seed))
+        data, kw = train_data, {"max_stuck": 50}
+    else:                                   # representability probe on all 432
+        name, make = HB_PROBES[arg]
+        net = (BooleanNetwork(17, [8, 4, 4], seed=seed) if make is None
+               else Circuit(17, make(), seed=seed))
+        data, kw = test_data, {"max_stuck": 200, "max_steps": 2000}
+    start = (1 - compute_loss(net, train_data) / len(train_data),
+             1 - compute_loss(net, test_data) / len(test_data))
+    t0 = time.perf_counter()
+    train(net, PackedData(data), verbose=False, seed=seed, **kw)
+    dt = time.perf_counter() - t0
+    tr = 1 - compute_loss(net, train_data) / len(train_data)
+    te = 1 - compute_loss(net, test_data) / len(test_data)
+    same = None
+    if kind == "perturbed":
+        same = net.get_state() == handbuilt_monk2().get_state()
+    return kind, arg, seed, start, tr, te, dt, same
+
+
+def run_handbuilt_section(seeds=range(20)):
+    print("=" * 78)
+    print("19. A HAND-BUILT EXACT MONK-2 CHAIN: REPRESENTATION VS SEARCH")
+    print("=" * 78)
+    print("  monk2_handbuilt.py sets by hand a 2-stage chain (k=1, width 6, 3-bit")
+    print("  neck carrying the pair XORs X12, X34, X56; 486 weights) that is exact on")
+    print("  all 432 MONK-2 inputs. A: train() from random starts in that shape;")
+    print("  B: from the hand-built net with n random safe flips (20 draws each);")
+    print("  both on the 169 training rows, max_stuck=50 as in Steps 26-32.")
+    print("  C: representability probe — train on all 432 inputs (max_stuck=200,")
+    print("  max_steps=2000); any 100% fit proves the shape can express MONK-2.")
+    jobs = ([("random", None, s) for s in seeds]
+            + [("perturbed", f, s) for f in HB_FLIPS for s in seeds]
+            + [("probe", i, s) for i in range(len(HB_PROBES)) for s in seeds])
+    res = _parallel_map(_hb_job, jobs, label="runs")
+    groups = {}
+    for kind, arg, seed, start, tr, te, dt, same in res:
+        groups.setdefault((kind, arg), []).append((start, tr, te, dt, same))
+
+    def line(label, rows, show_same=False):
+        fit = sum(r[1] == 1 for r in rows)
+        m_tr = sum(r[1] for r in rows) / len(rows)
+        m_te, se = _mean_se([r[2] for r in rows])
+        st_tr = sum(r[0][0] for r in rows) / len(rows)
+        st_te = sum(r[0][1] for r in rows) / len(rows)
+        extra = f" {sum(bool(r[4]) for r in rows):5d}/{len(rows)}" if show_same else ""
+        print(f"    {label:28s} {100*st_tr:6.1f}% {100*st_te:6.1f}%  {fit:3d}/{len(rows):<3d}"
+              f" {100*m_tr:6.1f}% {100*m_te:6.1f} ± {100*se:3.1f}"
+              f" {sum(r[3] for r in rows)/len(rows):6.2f}{extra}")
+
+    hdr = (f"    {'':28s} {'start':>7s} {'start':>7s}  {'fit':>7s} {'train':>7s}"
+           f" {'test':>12s} {'s/run':>6s}")
+    print("\n  A. Random starts, hand-built shape (train acc. / test acc.)")
+    print(hdr)
+    line("random init", groups[("random", None)])
+    print("\n  B. Starting from the hand-built net, n safe flips")
+    print(hdr + f" {'back to hand-built':>18s}")
+    for f in HB_FLIPS:
+        line(f"{f} flips", groups[("perturbed", f)], show_same=True)
+    print("\n  C. Representability probe: trained on all 432 inputs (fit = exact on all 432)")
+    print(hdr)
+    for i, (name, _) in enumerate(HB_PROBES):
+        line(name, groups[("probe", i)])
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 20. SAT: which shapes can represent MONK-2 exactly?
+# ─────────────────────────────────────────────────────────────────────────────
+
+SAT_TIME_LIMIT = 600
+
+
+def _sat_shapes():
+    """(label, k, S, w, b, spec): every stage chain up to 540 weights
+    (k = 1, 2; 1-4 stages; width 2-8; necks of 1-4 bits), the 2-bit-neck
+    series at widths 4-8, and the shared networks of Steps 26-32."""
+    shapes, seen = [], set()
+
+    def add(label, key, spec):
+        if key not in seen:
+            seen.add(key)
+            shapes.append((label, key, spec))
+
+    for k in (1, 2):
+        for S in (1, 2, 3, 4):
+            if S == 1 and k == 2:
+                continue
+            for w in range(2, 9):
+                for b in ((1, 2, 3, 4) if S > 1 else (None,)):
+                    spec = stage_chain_spec(k, S, w, neck=b or 1)
+                    if _spec_weights(17, spec) <= 540:
+                        label = (f"flat w={w}" if S == 1 else f"chain k={k} S={S} w={w} b={b}")
+                        add(label, (k, S, w, b), spec)
+    for w in range(4, 9):
+        add(f"chain k=1 S=2 w={w} b=2", (1, 2, w, 2), stage_chain_spec(1, 2, w, neck=2))
+    for ws in ([8, 4], [8, 4, 4]):
+        add(f"shared {ws}".replace(" ", "").replace("shared", "shared "), tuple(ws),
+            [('and', w, False) for w in ws])
+    return shapes
+
+
+def run_sat_section(time_limit=SAT_TIME_LIMIT, processes=12):
+    print("=" * 78)
+    print("20. SAT: WHICH SHAPES CAN REPRESENT MONK-2 EXACTLY?")
+    print("=" * 78)
+    try:
+        import pysat  # noqa: F401
+    except ImportError:
+        print("  skipped: needs python-sat (installed in the project's .venv:")
+        print("  run with .venv/bin/python)")
+        return
+    from sat_repr import solve_many, monk2_solve
+    print("  sat_repr.monk2_solve: exact reduction to the 64 inputs with every")
+    print("  non-first attribute at its second value, i.e. to 6 input bits; SAT")
+    print("  answers are lifted back and checked on all 432 inputs; UNSAT is a")
+    print(f"  proof. CaDiCaL 1.9.5, {time_limit} s per shape; TIMEOUT = undecided.")
+    shapes = _sat_shapes()
+    jobs = sorted(((label, monk2_solve, spec) for label, _, spec in shapes),
+                  key=lambda j: _spec_weights(17, j[2]))
+    t0 = time.perf_counter()
+
+    def done(key, res):
+        print(f"    [{time.perf_counter() - t0:6.0f}s] {key}: {res[0]}", flush=True)
+
+    res = solve_many(jobs, time_limit, processes, on_done=done)
+    print()
+    print(f"    {'shape':28s} {'#W':>4s}  {'verdict':8s} {'time s':>7s} {'set':>4s}")
+    for label, _, spec in sorted(shapes, key=lambda s: (_spec_weights(17, s[2]), s[0])):
+        verdict, state, info = res[label]
+        t = info.get("solve_s", 0)
+        set_w = info.get("set_weights", "")
+        print(f"    {label:28s} {_spec_weights(17, spec):4d}  {verdict:8s} {t:7.1f} {set_w!s:>4s}")
+    print("     set = weights switched on in the solver's network (not minimized).")
+    print()
+    return res
+
+
 if __name__ == "__main__":
     run_convergence_section()
     run_complexity_section()
@@ -1630,3 +1790,5 @@ if __name__ == "__main__":
     run_arch_section()
     run_neck_skip_section()
     run_wide_neck_section()
+    run_handbuilt_section()
+    run_sat_section()
