@@ -1,6 +1,6 @@
 """
-circuits.py — generalized Boolean networks (README Step 30)
-==========================================================
+circuits.py — generalized Boolean networks (README Steps 30–32)
+==============================================================
 
 `Circuit` generalizes `BooleanNetwork` in two ways, keeping every
 operation Boolean and the same training interface (train(), prune(),
@@ -33,15 +33,18 @@ import random
 from bool_net import BooleanLayer, PackedData, DEFAULT_DENSITY, as_packed
 
 
-def stage_chain_spec(k: int, stages: int, width: int, neck_skip: int = 1) -> list:
-    """`stages` stages of k AND layers of `width`; between stages a width-1
-    OR layer (the stage's "neck"); every stage after the first starts by
-    reading the previous neck plus the raw inputs. The last stage's OR is
-    the output gate itself.
+def stage_chain_spec(k: int, stages: int, width: int, neck_skip: int = 1,
+                     neck: int = 1) -> list:
+    """`stages` stages of k AND layers of `width`; between stages an OR
+    layer of `neck` bits (the stage's "neck"; 1 in Step 30, wider in Step
+    32); every stage after the first starts by reading the previous neck
+    plus the raw inputs. The last stage's OR is the output gate itself.
 
     `neck_skip` (README Step 31): how many of the most recent necks a
     stage's first layer reads (1 = only the previous one, as in Step 30);
-    None = all earlier necks."""
+    None = all earlier necks. With neck_skip=1 each neck is marked as a
+    cut (see Circuit), which bounds every stem trace by k+1 layers for any
+    neck width."""
     spec, necks = [], []
     for s in range(stages):
         for t in range(k):
@@ -54,7 +57,7 @@ def stage_chain_spec(k: int, stages: int, width: int, neck_skip: int = 1) -> lis
             spec.append(('and', width, s > 0 and t == 0, extra))
         if s < stages - 1:
             necks.append(len(spec))
-            spec.append(('or', 1, False, ()))
+            spec.append(('or', neck, False, (), neck_skip == 1))
     return spec
 
 
@@ -66,13 +69,21 @@ def and_twin(spec: list) -> list:
 class Circuit:
     def __init__(self, n_inputs: int, spec: list, seed: int = 42,
                  density: float = DEFAULT_DENSITY):
-        """spec: list of (kind, width, skip) or (kind, width, skip, extra):
+        """spec: list of (kind, width, skip[, extra[, cut]]):
         kind 'and'/'or'; skip = also read the raw inputs; extra = indices of
         earlier layers (besides the previous one) whose outputs this layer
         also reads. A layer's signals are: previous layer's outputs, then
-        each extra layer's outputs, then the raw inputs."""
+        each extra layer's outputs, then the raw inputs.
+
+        cut (README Step 32): no later layer reads any hidden layer before
+        this one, so this layer's outputs are all a later layer can see of
+        what came before. The backward pass then settles a stem trace here
+        even when several of its neurons changed, from the exact effect of
+        flipping that set of neurons together (computed once per set and
+        call). Width at most MAX_CUT_WIDTH."""
         self.n_inputs = n_inputs
-        self.spec = [tuple(s) + ((),) * (4 - len(s)) for s in spec]
+        defaults = (None, None, False, (), False)
+        self.spec = [tuple(s) + defaults[len(s):] for s in spec]
         self.kinds = [s[0] for s in self.spec]
         self.layer_widths = [s[1] for s in self.spec]
         self.skips = [bool(s[2]) and k > 0 for k, s in enumerate(self.spec)]
@@ -104,6 +115,17 @@ class Circuit:
             self.layers.append(layer)
         self.out_w = [1] * self.layer_widths[-1]
         self.tree = False
+        last = len(self.spec) - 1
+        self.cuts = [bool(s[4]) and k < last for k, s in enumerate(self.spec)]
+        for K, c in enumerate(self.cuts):
+            if not c:
+                continue
+            if self.layer_widths[K] > self.MAX_CUT_WIDTH:
+                raise ValueError(f"cut layer {K} is wider than {self.MAX_CUT_WIDTH}")
+            if any(l < K for K2 in range(K + 1, last + 1) for l in self.sources[K2]):
+                raise ValueError(f"layer {K} isn't a cut: a later layer reads past it")
+
+    MAX_CUT_WIDTH = 6
 
     # ── forward ─────────────────────────────────────────────────────────────
 
@@ -327,7 +349,7 @@ class Circuit:
         sens[last] = [((active[j] & ~two) | not_out) if self.out_w[j] else 0
                       for j in range(len(h_last))]
         ctx = (aug_inputs, outputs, final_out, full, reqs, cons, live, maxcons,
-               mincons, sens)
+               mincons, sens, {}, rows)
         derivs = {}
         for k in reversed(range(len(self.layers))):
             if k < last:
@@ -364,7 +386,7 @@ class Circuit:
                                 log = {}
                                 stats['log'].append((k, q, log))
                         chain = (chain & ~flag) | self._trace_stem(
-                            k, q, flag, ctx, stats, log)
+                            k, (q,), flag, ctx, stats, log)
                     sk.append(chain)
                 sens[k] = sk
             layer = self.layers[k]
@@ -399,21 +421,40 @@ class Circuit:
                 derivs[('out', j)] = d
         return derivs
 
-    def _trace_stem(self, l, q, pending, ctx, stats, log):
-        """Exact output change, on the rows in `pending`, from flipping
-        hidden neuron q of layer l (flagged rows: its flip changes ≥2 live
-        readers, or one reader while q has readers in later layers too).
+    def _set_sens(self, K, T, ctx, stats):
+        """Rows (within the call's rows) where flipping the neurons T of cut
+        layer K together changes the output. Cached per backward call."""
+        cache, rows = ctx[10], ctx[11]
+        key = (K, T)
+        if key not in cache:
+            log = None
+            if stats is not None:
+                stats['set_traces'] = stats.get('set_traces', 0) + 1
+                if 'set_log' in stats:
+                    log = {}
+                    stats['set_log'].append((K, T, log))
+            cache[key] = self._trace_stem(K, T, rows, ctx, stats, log)
+        return cache[key]
+
+    def _trace_stem(self, l, qs, pending, ctx, stats, log):
+        """Exact output change, on the rows in `pending`, from flipping the
+        hidden neurons qs of layer l together (from backward_packed: one
+        stem, on rows where its flip changes ≥2 live readers, or one reader
+        while it has readers in later layers too).
         Layers are evaluated in order, each re-computing only neurons that
         read a changed neuron. After layer K, a changed neuron is "open" if
         a later layer reads it; a row settles once at most one open neuron is
         left, it is not the stem, and none of its readers has been evaluated:
-        the answer is that neuron's exact sensitivity. At the last layer the
-        output OR is evaluated directly. Distances logged as in
-        BooleanNetwork."""
+        the answer is that neuron's exact sensitivity. At a cut layer every
+        remaining row settles: on each, the changed set T of the cut's
+        neurons decides it, by _set_sens(T) (README Step 32). At the last
+        layer the output OR is evaluated directly. Distances logged as in
+        BooleanNetwork, with kind 'set' for rows settled on a set."""
         (aug_inputs, outputs, final_out, full, reqs, cons, live, maxcons,
-         mincons, sens) = ctx
+         mincons, sens) = ctx[:10]
         last = len(self.layers) - 1
-        changed = {l: {q: pending}}
+        changed = {l: {q: pending for q in qs}}
+        stem_reach = max(maxcons[l][q] for q in qs)
         result = 0
         for K in range(l + 1, last + 1):
             touched = set()
@@ -467,7 +508,7 @@ class Circuit:
                         if msk:
                             log[key] = log.get(key, 0) + msk.bit_count()
                 return result | ((out ^ final_out) & pending)
-            if maxcons[l][q] > K:
+            if stem_reach > K:
                 continue                        # the stem itself is still read later
             # A row settles when at most one changed neuron is still read by a
             # later layer and none of its readers has been evaluated yet:
@@ -495,7 +536,41 @@ class Circuit:
             pending &= ~settled
             if not pending:
                 return result
+            if self.cuts[K]:
+                # Every later layer reads only layers ≥ K (and raw inputs):
+                # each row is decided by which of K's live neurons changed.
+                ch = changed.get(K, {})
+                groups = [(pending, ())]
+                for j in sorted(ch):
+                    if not live[K][j]:
+                        continue
+                    d = ch[j]
+                    nxt = []
+                    for m, T in groups:
+                        if m & d:
+                            nxt.append((m & d, T + (j,)))
+                        if m & ~d:
+                            nxt.append((m & ~d, T))
+                    groups = nxt
+                for m, T in groups:
+                    if len(T) == 1:
+                        result |= sens[K][T[0]] & m
+                    elif T:
+                        result |= self._set_sens(K, T, ctx, stats) & m
+                    if log is not None:
+                        key = (K - l, 'set' if len(T) > 1 else str(len(T)))
+                        log[key] = log.get(key, 0) + m.bit_count()
+                return result
         return result
+
+    def cut_distance(self, s: int) -> int:
+        """Layers from layer s to the next cut layer after it, or to the
+        output OR (counted as layer `depth`) if there is none: the bound on
+        any stem trace from layer s."""
+        for K in range(s + 1, len(self.layers) - 1):
+            if self.cuts[K]:
+                return K - s
+        return len(self.layers) - s
 
     def post_dominator(self, s: int, p: int):
         """(distance, region) from hidden neuron p of layer s to its

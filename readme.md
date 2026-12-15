@@ -1167,6 +1167,46 @@ What this shows:
 
 ---
 
+### Step 32 — Wide necks: stages pass on several bits, and traces settle on sets
+
+Step 31 suggested that the limit is the single bit each stage hands on. Here the neck is `b` OR bits (`stage_chain_spec(k, stages, w, neck=b)`), and the next stage reads all `b` bits plus the raw inputs.
+
+**Keeping the bound.** With `b ≥ 2` no single neuron post‑dominates a stage, so Step 27's tracer, which settles a row only when one changed neuron is left, would run on past the neck. But the neck is a *cut*: nothing after it reads anything before it. So the output change on a row is decided entirely by *which* neck bits changed. A new spec field marks a layer as a cut (`Circuit` checks that no later layer reads past it). When a trace reaches a cut with a set `T` of ≥2 changed bits, each row settles on `sens(T)`: the exact rows where flipping all of `T` together changes the output. `sens(T)` is computed on first use, by a trace of its own from the neck to the next cut, and cached for the rest of the backward call. There are at most `2^b − b − 1` such sets per neck. Every trace, including the ones that build `sens(T)`, therefore stops within `k + 1` layers for any `b`.
+
+Tests check the backward against brute force on random wide‑neck circuits, check that every trace stops at its next cut, and check that some rows really do settle on sets. Step 30–31 circuits give bit‑identical derivatives and trace logs, since a one‑bit neck never has a set to settle. Everything is still Boolean: a set effect is a row mask, built from the same AND/OR/XOR evaluations.
+
+**Results** (`test.py` section 18): Step 26's cases and seeds, 1,600 runs, 7.5 minutes. Stages are width 4. The `k=K b=B` rows match the stage count to the case's weights, as in Step 30; for b ≥ 2 that is 2 stages everywhere, at 308–404 weights on MONK's against 340 (2‑layer) and 372 (3‑layer) for shared. The `S=3` rows use exactly 3 stages. *shared ≈ S=3 b=4* is the case's network with its first layer widened to that chain's 540 weights. *mean d* and *max d* are the mean and longest distance a traced row travelled (bound: k + 1). *set* is the share of traced rows that settled on a set of ≥2 bits.
+
+```
+                train acc. (fit/20) or test Δ                                       traces (all cases)
+                Parity n=3  Parity n=4  MONK-1      MONK-2      MONK-3      MONK-2 3L      stems   mean d     max d   set
+shared          95.6 (16)   89.7 (4)    92.5        70.9        96.7        73.4           4-24%   2.0-2.1    2-3     —
+k=1 b=1         99.4 (19)   87.5 (4)   −1.9 ± 2.3  −1.3 ± 1.4  −0.1 ± 0.4  −4.5 ± 1.4    0-4%    2.0        2       0%
+k=1 b=2         97.5 (18)   89.1 (4)   −0.9 ± 2.3  −0.2 ± 1.3  +0.2 ± 0.5  −2.7 ± 1.6    2-12%   1.05-1.63  2      37-96%
+k=1 b=4         98.1 (19)   86.9 (3)   −0.4 ± 1.8  −0.3 ± 1.2  −0.2 ± 0.3  −2.8 ± 1.5    8-22%   1.01-1.24  2      76-99%
+k=2 b=2         92.5 (14)   72.5 (3)   −4.3 ± 1.6  −1.7 ± 1.1  −1.2 ± 1.0  −4.2 ± 1.4    7-13%   1.85-1.97  3      15-23%
+k=2 b=4         87.5 (13)   77.2 (3)   −5.1 ± 2.3  +0.1 ± 1.7  −4.6 ± 1.8  −2.4 ± 1.9   12-19%   1.60-1.88  3      33-61%
+S=3 k=1 b=1     93.8 (14)   77.5 (3)   −0.4 ± 2.6  −2.0 ± 1.3  −0.3 ± 0.4  −4.5 ± 1.4    0-4%    2.0        2       0%
+S=3 k=1 b=2     96.2 (16)   81.6 (3)   +0.2 ± 2.4  +0.1 ± 1.1  −0.1 ± 0.3  −2.3 ± 1.4    2-9%    1.00-1.59  2      44-100%
+S=3 k=1 b=4     91.2 (12)   86.9 (6)   +0.1 ± 2.3  −0.2 ± 1.6  +0.2 ± 0.5  −2.7 ± 1.8    7-19%   1.01-1.35  2      72-99%
+shared ≈ S=3 b=4 98.8 (18)  92.5 (9)   +2.1 ± 1.9  +3.0 ± 1.5  −0.8 ± 0.4  +0.2 ± 1.6    1-11%   2.0-2.15   2-3     —
+```
+
+The 3‑layer parity case gives the same chain numbers as 2‑layer 4‑bit parity, because matching picks the same chains. Its widened shared network, [12,4,4], reaches 75.0% (3/20). Majority is within noise of shared for every k = 1 chain, as before. Section 18's full output has weight counts, single‑neuron post‑dominator distances and run times.
+
+What this shows:
+
+- **The 3‑layer MONK‑2 gap is halved, and the 2‑layer gap is gone.** At depth 3 the gap goes from −4.5 (one bit) to −2.3 to −2.8 (two or four bits), with k = 1. That is about 1.5–2 standard errors from zero, and several of these chains have fewer weights than the shared network (308 and 340 against 372). On 2‑layer MONK‑2 the gap goes from −1.3 / −2.0 to −0.3 … +0.1. Training accuracy on deep MONK‑2 rises to 80–82%, against 82.4% for shared.
+- **Wide necks fix what more stages broke, without giving up the bound.** At 3 stages, 4‑bit parity goes 77.5 → 81.6 → 86.9% train (b = 1, 2, 4), back to the 2‑stage level, and MONK‑1 goes from −0.4 to +0.1 … +0.2. Neck skips (Step 31) repaired parity only partly, and they lost the bound.
+- **k = 1 is the setting that works.** With k = 2, wide necks lose 4–5 points on MONK‑1, and 4.6 on MONK‑3 at b = 4. 4‑bit parity drops to 72–77%.
+- **The bound holds, and traces get shorter.** Max d is exactly k + 1 in every case (2 for k = 1, 3 for k = 2), and so is the longest trace that builds a set effect. No single neuron post‑dominates a wide neck: those distances are 3–5, the output. Yet most traced rows (37–100% for k = 1) settle on a set at the neck, and the mean trace is 1.0–1.6 layers, shorter than the one‑bit chains' 2.0. Stems are more common than with one‑bit necks (2–22% against 0–4%), since stage neurons now feed several neck bits.
+- **Cost is reasonable.** 2‑stage k = 1 runs take 6.1 s (b = 2) and 9.4 s (b = 4) on deep MONK‑2, against 9.1 s for shared and 10.4 s for the one‑bit chain.
+- **An ordinary network with the same weights is still better on MONK‑2.** Widened to 540 weights, the shared network gains +3.0 on 2‑layer MONK‑2 and +0.2 at depth 3. At matched weights, the 3‑stage chains trail it by 2.5–3.2 points on MONK‑2 (70.7–71.1 against 73.6–73.9) and 5.6 points on 4‑bit parity (86.9% against 92.5% train).
+
+**Conclusion.** A wide neck is what the single‑bit chain was missing. Two to four bits per stage keep the exact backward bounded at k + 1 layers, through the set rule at cuts, and recover most of the accuracy: the deep MONK‑2 gap halves, and everywhere else the 2‑stage k = 1 chains are within noise of the case's own shared network. What remains is about 2.5 points on MONK‑2 against a shared network given the same weights. It is a modest price for a backward pass whose every trace is provably at most two layers long.
+
+---
+
 ## How This Compares to Standard (Real‑Valued) Backprop
 
 **Why real backprop is a single, cheap pass.** Differentiation is linear: the multivariate chain rule says a total derivative is a *sum* of path contributions. That linearity is what lets standard backprop cache one local Jacobian per layer during the forward pass, then compose them backward with a single matrix multiply per layer — never touching the raw data again. Cost stays proportional to network size, `O(depth × width²)`, same order as the forward pass.
@@ -1199,8 +1239,8 @@ Three more scaling dimensions worth separating out:
 | `bool_net.py` | Full multi‑layer Boolean neural network with backpropagation |
 | `tests/test_bool_net.py` | Fast regression tests (~6s): backward exactness vs brute force, convergence, reproducibility, regularization. Run `python3 -m unittest discover -s tests -v` |
 | `test.py` | Slower experiment harness that produces the README's numbers (section 5 uses all CPU cores) |
-| `circuits.py` | Generalized networks (Steps 30–31): masked OR layers, raw-input skips, reads of earlier layers, stage chains with neck skips; exact stem-analysis backward for AND/OR gates on any layered DAG |
-| `tests/test_circuits.py` | Circuit backward vs brute force (incl. neck skips), all-AND Circuit = BooleanNetwork, the De Morgan OR/AND equivalence, stage-chain trace bound and post-dominators |
+| `circuits.py` | Generalized networks (Steps 30–32): masked OR layers, raw-input skips, reads of earlier layers, stage chains with neck skips or wide necks; exact stem-analysis backward for AND/OR gates on any layered DAG, settling traces on sets at cut layers |
+| `tests/test_circuits.py` | Circuit backward vs brute force (incl. neck skips and wide necks), all-AND Circuit = BooleanNetwork, the De Morgan OR/AND equivalence, stage-chain trace bounds, post-dominators and cut validation |
 | `datasets.py` | Loader for the MONK's problems (official splits, one‑hot encoded to 17 bits) |
 | `baselines.py` | Reference learners: majority label, Hamming nearest neighbour, ID3‑style decision tree |
 | `data/monks/` | MONK's problems as downloaded from the UCI ML Repository (CC BY 4.0) |

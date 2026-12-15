@@ -145,6 +145,36 @@ class TestCircuit(unittest.TestCase):
                                 far += 1
         self.assertGreater(far, 0)
 
+    def test_wide_necks_exact_and_bounded(self):
+        # Necks of several OR bits (Step 32): backward exact vs brute force;
+        # every stem trace, and every set-table trace, stops at the next cut
+        # (≤ k+1 layers); some rows really are settled on a set of bits.
+        rng = random.Random(3)
+        settled_on_sets = 0
+        for k, stages, w, b in [(1, 3, 4, 2), (1, 4, 3, 3), (2, 3, 3, 2), (1, 5, 3, 4)]:
+            spec = stage_chain_spec(k, stages, w, neck=b)
+            for n in (3, 4):
+                pd = PackedData({x: parity(x) for x in all_inputs(n)})
+                for _ in range(8):
+                    c = random_circuit(rng, n, spec, flips=rng.randint(0, 25))
+                    sub = rng.getrandbits(pd.n_rows)
+                    st = {'log': [], 'set_log': []}
+                    self.assertEqual(c.backward_packed(pd, sub, st),
+                                     c.backward_packed_bruteforce(pd, sub))
+                    for s, _, log in st['log'] + st['set_log']:
+                        for d, how in log:
+                            self.assertLessEqual(d, c.cut_distance(s))
+                            self.assertLessEqual(d, k + 1)
+                            settled_on_sets += how == 'set'
+        self.assertGreater(settled_on_sets, 0)
+
+    def test_cut_validation(self):
+        with self.assertRaises(ValueError):          # a later layer reads past it
+            Circuit(3, [('and', 3, False), ('or', 2, False, (), True),
+                        ('and', 3, True), ('and', 2, False, (0,))])
+        with self.assertRaises(ValueError):          # too wide for set tables
+            Circuit(3, [('and', 8, False), ('or', 7, False, (), True), ('and', 2, True)])
+
     def test_training_works_and_stays_contradiction_free(self):
         data = {x: parity(x) for x in all_inputs(3)}
         for spec in (stage_chain_spec(1, 3, 2),

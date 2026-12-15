@@ -1,5 +1,5 @@
 """
-test.py — Seventeen investigations, each producing numbers to fold back into the README:
+test.py — Eighteen investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -21,6 +21,7 @@ test.py — Seventeen investigations, each producing numbers to fold back into t
  15. How far reconvergence reaches: stem trace lengths vs structural post-dominators.
  16. Stage chains with raw-input skips, and masked OR layers, vs shared networks and trees.
  17. Neck skips: stage chains whose later stages also read earlier stages' bits.
+ 18. Wide necks: stage chains whose stages pass on several bits.
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -1131,13 +1132,17 @@ TRACE_SNAPSHOTS = ["init", "training", "trained"]
 
 def _trace_counters():
     return {"signals": 0, "stems": 0, "rows": 0, "out": 0, "early": 0,
-            "dom_out": 0, "region": 0, "dist": {}, "dom_dist": {}, "by": {}}
+            "dom_out": 0, "region": 0, "dist": {}, "dom_dist": {}, "by": {},
+            "set": 0, "tables": 0, "table_maxd": 0}
 
 
 def _absorb(net, st, c):
     """Fold one backward call's stem log into counters c."""
     c["signals"] += st.get("signals", 0)
     c["stems"] += st.get("stems", 0)
+    c["tables"] += st.get("set_traces", 0)
+    for _, _, log in st.get("set_log", ()):
+        c["table_maxd"] = max([c["table_maxd"]] + [d for d, _ in log])
     for s, p, log in st["log"]:
         dd, region = net.post_dominator(s, p)
         c["dom_dist"][dd] = c["dom_dist"].get(dd, 0) + 1
@@ -1147,6 +1152,7 @@ def _absorb(net, st, c):
             c["rows"] += n
             c["dist"][d] = c["dist"].get(d, 0) + n
             c["out"] += n * (how == "out")
+            c["set"] += n * (how == "set")
             c["early"] += n * (d < dd)
             key = (s, d, how == "out")
             c["by"][key] = c["by"].get(key, 0) + n
@@ -1430,6 +1436,29 @@ def _neck_widths(n, widths, variant):
     return best[1]
 
 
+def _traced_run(net, packed, test_data, seed, kw):
+    """Train `net`, logging every stem trace of training's backward calls."""
+    n_weights = len(list(net.all_weight_ids()))
+    counters = _trace_counters()
+    exact_fn = net.backward_packed
+
+    def logged(pd, rows=None):
+        if pd is not packed or rows is None:
+            return exact_fn(pd, rows)
+        st = {"log": [], "set_log": []}
+        r = exact_fn(pd, rows, stats=st)
+        _absorb(net, st, counters)
+        return r
+
+    net.backward_packed = logged
+    t0 = time.perf_counter()
+    train(net, packed, verbose=False, seed=seed, **kw)
+    dt = time.perf_counter() - t0
+    tr = 1 - compute_loss(net, packed) / len(packed)
+    te = (1 - compute_loss(net, test_data) / len(test_data)) if test_data else None
+    return tr, te, dt, n_weights, counters
+
+
 def _neck_job(job):
     case_i, seed, variant = job
     name, n, load, widths, kw = CHAIN_CASES[case_i]
@@ -1443,50 +1472,18 @@ def _neck_job(job):
     else:
         net = Circuit(n, spec, seed=seed)
         shape = f"{sum(kd == 'or' for kd in net.kinds) + 1} stages"
-    n_weights = len(list(net.all_weight_ids()))
-    counters = _trace_counters()
-    exact_fn = net.backward_packed
-
-    def logged(pd, rows=None):
-        if pd is not packed or rows is None:
-            return exact_fn(pd, rows)
-        st = {"log": []}
-        r = exact_fn(pd, rows, stats=st)
-        _absorb(net, st, counters)
-        return r
-
-    net.backward_packed = logged
-    t0 = time.perf_counter()
-    train(net, packed, verbose=False, seed=seed, **kw)
-    dt = time.perf_counter() - t0
-    tr = 1 - compute_loss(net, packed) / len(packed)
-    te = (1 - compute_loss(net, test_data) / len(test_data)) if test_data else None
-    return case_i, seed, variant, tr, te, dt, n_weights, shape, counters, len(net.layers)
+    tr, te, dt, nw, cnt = _traced_run(net, packed, test_data, seed, kw)
+    return case_i, seed, variant, tr, te, dt, nw, shape, cnt
 
 
-def run_neck_skip_section(seeds=range(20)):
-    print("=" * 78)
-    print("17. NECK SKIPS: LATER STAGES ALSO READ EARLIER STAGES' BITS")
-    print("=" * 78)
-    print("  Stage chains of k AND layers of width 4 closed by a width-1 OR neck;")
-    print("  each later stage's first layer reads the previous neck, the D-1 necks")
-    print("  before it (D=all: every earlier neck) and the raw inputs. 'shared ≈ S=s'")
-    print("  = an ordinary network whose first layer is widened to the weight count")
-    print("  of the s-stage D=1 chain. Step 26's cases and seeds; Δ test = paired vs")
-    print("  shared. Expected trace bound: k+1 layers for D=1; for D≥2 none short of")
-    print("  the output (a neck's paths can alternate between disjoint necks).")
-    jobs = [(c, s, v) for c in range(len(CHAIN_CASES)) for s in seeds
-            for v in NECK_VARIANTS]
-    res = _parallel_map(_neck_job, jobs, label="runs")
-    by = {}
-    for c, s, v, tr, te, dt, nw, shape, cnt, depth in res:
-        by[(c, s, v)] = (tr, te, dt, nw, shape, cnt, depth)
+def _print_traced_table(by, variants, seeds, set_cols=False):
     print(f"    {'case / variant':24s} {'shape':12s} {'#W':>4s} {'fit':>6s} {'train':>6s}"
           f" {'test':>13s} {'Δ test':>12s} {'stems':>6s} {'mean d':>6s} {'max d':>5s}"
-          f" {'max dom':>7s} {'→out':>6s} {'s/run':>6s}")
+          f" {'max dom':>7s} {'→out':>6s}" + (f" {'set':>6s} {'tbl d':>5s}" if set_cols else "")
+          + f" {'s/run':>6s}")
     for c, (name, *_ ) in enumerate(CHAIN_CASES):
         print(f"    {name}")
-        for v in NECK_VARIANTS:
+        for v in variants:
             rows = [by[(c, s, v)] for s in seeds]
             fit = sum(r[0] == 1 for r in rows)
             trm = sum(r[0] for r in rows) / len(rows)
@@ -1503,8 +1500,9 @@ def run_neck_skip_section(seeds=range(20)):
                 test, delta = "—", ""
             cnt = _trace_counters()
             for r in rows:
-                for k_ in ("signals", "stems", "rows", "out"):
+                for k_ in ("signals", "stems", "rows", "out", "set", "tables"):
                     cnt[k_] += r[5][k_]
+                cnt["table_maxd"] = max(cnt["table_maxd"], r[5]["table_maxd"])
                 for key in ("dist", "dom_dist"):
                     for d, x in r[5][key].items():
                         cnt[key][d] = cnt[key].get(d, 0) + x
@@ -1512,14 +1510,104 @@ def run_neck_skip_section(seeds=range(20)):
                       if cnt["rows"] else 0)
             max_d = max(cnt["dist"], default=0)
             max_dom = max(cnt["dom_dist"], default=0)
+            extra = (f" {_pct(cnt['set'], cnt['rows']):>6s} {cnt['table_maxd']:5d}"
+                     if set_cols else "")
             print(f"      {v:22s} {rows[0][4]:12s} {rows[0][3]:4d} {fit:3d}/{len(rows):<2d}"
                   f" {100*trm:5.1f}% {test:>13s} {delta:>12s} {_pct(cnt['stems'], cnt['signals']):>6s}"
                   f" {mean_d:6.2f} {max_d:5d} {max_dom:7d} {_pct(cnt['out'], cnt['rows']):>6s}"
-                  f" {sum(r[2] for r in rows)/len(rows):6.2f}")
+                  f"{extra} {sum(r[2] for r in rows)/len(rows):6.2f}")
     print("     Trace columns over training's backward calls: stems = % of hidden")
     print("     signals traced; mean d / max d = mean and largest distance a traced row")
-    print("     travelled; max dom = largest post-dominator distance of any traced stem;")
-    print("     →out = % of traced rows reaching the output OR.")
+    print("     travelled; max dom = largest single-neuron post-dominator distance of")
+    print("     any traced stem; →out = % of traced rows reaching the output OR.")
+
+
+def run_neck_skip_section(seeds=range(20)):
+    print("=" * 78)
+    print("17. NECK SKIPS: LATER STAGES ALSO READ EARLIER STAGES' BITS")
+    print("=" * 78)
+    print("  Stage chains of k AND layers of width 4 closed by a width-1 OR neck;")
+    print("  each later stage's first layer reads the previous neck, the D-1 necks")
+    print("  before it (D=all: every earlier neck) and the raw inputs. 'shared ≈ S=s'")
+    print("  = an ordinary network whose first layer is widened to the weight count")
+    print("  of the s-stage D=1 chain. Step 26's cases and seeds; Δ test = paired vs")
+    print("  shared. Expected trace bound: k+1 layers for D=1; for D≥2 none short of")
+    print("  the output (a neck's paths can alternate between disjoint necks).")
+    jobs = [(c, s, v) for c in range(len(CHAIN_CASES)) for s in seeds
+            for v in NECK_VARIANTS]
+    res = _parallel_map(_neck_job, jobs, label="runs")
+    by = {(c, s, v): tuple(rest) for c, s, v, *rest in res}
+    _print_traced_table(by, NECK_VARIANTS, seeds)
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 18. Wide necks: stages pass on several bits
+# ─────────────────────────────────────────────────────────────────────────────
+
+WIDE_VARIANTS = ["shared",
+                 "k=1 b=1", "k=1 b=2", "k=1 b=4", "k=2 b=2", "k=2 b=4",
+                 "S=3 k=1 b=1", "S=3 k=1 b=2", "S=3 k=1 b=4", "shared ≈ S=3 b=4"]
+
+
+def _wide_spec(n, widths, variant):
+    """Circuit spec, or None for a BooleanNetwork variant. Stages are width
+    4. 'k=K b=B': stage count matched to the case's weights (Step 30);
+    'S=3 ...': exactly 3 stages."""
+    if variant.startswith("shared"):
+        return None
+    k = int(variant.split("k=")[1][0])
+    b = int(variant.split("b=")[1][0])
+    if variant.startswith("S=3"):
+        return stage_chain_spec(k, 3, 4, neck=b)
+    target = 2 * n * widths[0] + sum(2 * a * c for a, c in zip(widths, widths[1:])) + widths[-1]
+    return _matched(n, target, [(S, stage_chain_spec(k, S, 4, neck=b))
+                                for S in range(2, 13)])
+
+
+def _wide_widths(n, widths, variant):
+    if variant == "shared":
+        return list(widths)
+    target = _spec_weights(n, stage_chain_spec(1, 3, 4, neck=4))
+    spec = _matched(n, target, [(w0, [('and', w, False) for w in [w0] + list(widths[1:])])
+                                for w0 in range(2, 64)])
+    return [s[1] for s in spec]
+
+
+def _wide_job(job):
+    case_i, seed, variant = job
+    name, n, load, widths, kw = CHAIN_CASES[case_i]
+    train_data, test_data = load()
+    packed = PackedData(train_data)
+    spec = _wide_spec(n, widths, variant)
+    if spec is None:
+        ws = _wide_widths(n, widths, variant)
+        net = BooleanNetwork(n, ws, seed=seed)
+        shape = str(ws).replace(" ", "")
+    else:
+        net = Circuit(n, spec, seed=seed)
+        shape = f"{sum(kd == 'or' for kd in net.kinds) + 1} stages"
+    tr, te, dt, nw, cnt = _traced_run(net, packed, test_data, seed, kw)
+    return case_i, seed, variant, tr, te, dt, nw, shape, cnt
+
+
+def run_wide_neck_section(seeds=range(20)):
+    print("=" * 78)
+    print("18. WIDE NECKS: STAGES PASS ON SEVERAL BITS")
+    print("=" * 78)
+    print("  Stage chains of k AND layers of width 4 closed by an OR neck of b bits;")
+    print("  the next stage reads the b bits and the raw inputs. 'k=K b=B': stage")
+    print("  count matched to the case's weights (as Step 30); 'S=3': three stages;")
+    print("  'shared ≈ S=3 b=4' = the case's network, first layer widened to that")
+    print("  chain's weights. Each neck is a cut: a trace reaching it with several")
+    print("  bits changed settles from the exact effect of flipping that set, so the")
+    print("  bound is k+1 layers for any b. set = % of traced rows settled on a set")
+    print("  of ≥2 bits; tbl d = longest trace made to build those set effects.")
+    jobs = [(c, s, v) for c in range(len(CHAIN_CASES)) for s in seeds
+            for v in WIDE_VARIANTS]
+    res = _parallel_map(_wide_job, jobs, label="runs")
+    by = {(c, s, v): tuple(rest) for c, s, v, *rest in res}
+    _print_traced_table(by, WIDE_VARIANTS, seeds, set_cols=True)
     print()
 
 
@@ -1541,3 +1629,4 @@ if __name__ == "__main__":
     run_trace_length_section()
     run_arch_section()
     run_neck_skip_section()
+    run_wide_neck_section()
