@@ -1,5 +1,5 @@
 """
-test.py — Twenty investigations, each producing numbers to fold back into the README:
+test.py — Twenty-one investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -24,6 +24,7 @@ test.py — Twenty investigations, each producing numbers to fold back into the 
  18. Wide necks: stage chains whose stages pass on several bits.
  19. A hand-built exact MONK-2 chain: does training find it (representation vs search)?
  20. SAT: which shapes can represent MONK-2 exactly (needs python-sat, in .venv)?
+ 21. Better search on MONK-2: diagnosis of where train() stops; tabu, annealing, mask rewrites.
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -1771,6 +1772,111 @@ def run_sat_section(time_limit=SAT_TIME_LIMIT, processes=12):
     return res
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 21. Better search on MONK-2: diagnosis, tabu, annealing, mask rewrites
+# ─────────────────────────────────────────────────────────────────────────────
+
+SEARCH_SHAPES = [
+    ("chain k=2 S=2 w=4 b=2", lambda: stage_chain_spec(2, 2, 4, neck=2)),
+    ("chain k=2 S=2 w=4 b=4", lambda: stage_chain_spec(2, 2, 4, neck=4)),
+    ("chain k=1 S=3 w=4 b=2", lambda: stage_chain_spec(1, 3, 4, neck=2)),
+    ("chain k=1 S=3 w=4 b=4", lambda: stage_chain_spec(1, 3, 4, neck=4)),
+    ("hand-built shape (w=6 b=3)", lambda: stage_chain_spec(1, 2, 6, neck=3)),
+    ("shared [8,4,4]", lambda: [('and', 8, False), ('and', 4, False), ('and', 4, False)]),
+]
+SEARCH_METHODS = ["train() ×6 restarts", "tabu", "anneal", "rewrite"]
+
+
+def _search_job(job):
+    import search
+    shape_i, method, seed = job
+    name, make = SEARCH_SHAPES[shape_i]
+    train_data, test_data = load_monks(2)
+    pd = PackedData(train_data)
+    new = lambda s: Circuit(17, make(), seed=s)
+    if method == "diagnose":
+        net = new(seed)
+        t0 = time.perf_counter()
+        train(net, pd, verbose=False, seed=seed, max_stuck=50)
+        dt = time.perf_counter() - t0
+        d = search.diagnose(net, pd, seed=seed)
+        d["time_s"] = dt
+        return shape_i, method, seed, d
+    if method == "train() ×6 restarts":
+        net, r = search.restarted_train(new, pd, 6, seed=seed, max_stuck=50)
+    else:
+        net = new(seed)
+        if method == "tabu":
+            r = search.tabu_search(net, pd, max_steps=100000, seed=seed)
+        elif method == "anneal":
+            r = search.anneal(net, pd, max_steps=400000, seed=seed,
+                              c_start=8, c_end=100, cycles=1)
+        else:
+            r = search.rewrite_search(net, pd, max_steps=30000, seed=seed,
+                                      kick=4, patience=100)
+    r["train"] = 1 - compute_loss(net, train_data) / len(train_data)
+    r["test"] = 1 - compute_loss(net, test_data) / len(test_data)
+    return shape_i, method, seed, r
+
+
+def run_search_section(seeds=range(20)):
+    print("=" * 78)
+    print("21. BETTER SEARCH ON MONK-2: DIAGNOSIS, TABU, ANNEALING, MASK REWRITES")
+    print("=" * 78)
+    print("  Shapes: Step 32's width-4 chains that Step 34 proved can represent MONK-2,")
+    print("  the Step 33 hand-built shape, and shared [8,4,4] (also representable).")
+    print("  169 training rows; 'fit' = exact on all of them. Budgets ≈ 60 s a run,")
+    print("  counted in moves: train() 6 restarts (max_stuck=50), tabu 100k steps,")
+    print("  annealing 400k proposals (c = 8→100), rewrites 30k steps (kick 4).")
+    jobs = ([(i, "diagnose", s) for i in range(len(SEARCH_SHAPES)) for s in seeds]
+            + [(i, m, s) for i in range(len(SEARCH_SHAPES)) for m in SEARCH_METHODS
+               for s in seeds])
+    res = _parallel_map(_search_job, jobs, label="runs")
+    by = {}
+    for i, m, s, r in res:
+        by.setdefault((i, m), []).append(r)
+
+    print("\n  A. Where one train() run (max_stuck=50) stops: diagnosis of its final state")
+    print(f"    {'shape':28s} {'loss':>5s} {'impr.':>6s} {'Δ=0 chg':>8s} {'Δ=0 silent':>10s}"
+          f" {'impr. pairs':>11s} {'any pair':>8s} {'walks exit':>10s} {'steps':>6s}")
+    for i, (name, _) in enumerate(SEARCH_SHAPES):
+        rs = by[(i, "diagnose")]
+        n = len(rs)
+        mean = lambda k: sum(r[k] for r in rs) / n
+        ex = [r["exit_steps"] for r in rs if r["exit_steps"] is not None]
+        print(f"    {name:28s} {mean('loss'):5.1f} {mean('improving'):6.1f}"
+              f" {mean('neutral_changing'):8.1f} {mean('neutral_silent'):10.1f}"
+              f" {mean('improving_pairs'):11.1f} {sum(r['improving_pairs'] > 0 for r in rs):5d}/{n}"
+              f" {100 * sum(r['exits'] for r in rs) / (10 * n):9.0f}%"
+              f" {sum(ex) / len(ex) if ex else float('nan'):6.1f}")
+    print("     impr. = improving single flips; Δ=0 chg / silent = safe flips that keep")
+    print("     the loss and do / don't change some output; impr. pairs = improving")
+    print("     pairs (exhaustive), any pair = runs with at least one; walks exit = share")
+    print("     of 10 random Δ=0 walks (≤200 steps) reaching an improving flip, steps =")
+    print("     their mean length.")
+
+    print("\n  B. Exact fits (of 20 seeds) and effort")
+    print(f"    {'shape / method':34s} {'fit':>6s} {'train':>7s} {'test':>13s}"
+          f" {'moves to fit':>13s} {'s to fit':>9s} {'s/run':>6s}")
+    for i, (name, _) in enumerate(SEARCH_SHAPES):
+        print(f"    {name}")
+        for m in SEARCH_METHODS:
+            rs = by[(i, m)]
+            fits = [r for r in rs if r["fit"]]
+            tr = sum(r["train"] for r in rs) / len(rs)
+            te, se = _mean_se([r["test"] for r in rs])
+            med = lambda xs: sorted(xs)[len(xs) // 2] if xs else None
+            ms = med([r["fit_step"] for r in fits])
+            ts = med([r["fit_s"] for r in fits])
+            print(f"      {m:32s} {len(fits):3d}/{len(rs):<2d} {100*tr:6.1f}%"
+                  f" {100*te:5.1f} ± {100*se:3.1f} {ms if ms is not None else '—':>13}"
+                  f" {(f'{ts:.1f}' if ts is not None else '—'):>9s}"
+                  f" {sum(r['time_s'] for r in rs) / len(rs):6.1f}")
+    print("     moves to fit / s to fit: medians over the runs that fit (train(): restarts")
+    print("     used). s/run: mean wall time, fits included (they stop early).")
+    print()
+
+
 if __name__ == "__main__":
     run_convergence_section()
     run_complexity_section()
@@ -1792,3 +1898,4 @@ if __name__ == "__main__":
     run_wide_neck_section()
     run_handbuilt_section()
     run_sat_section()
+    run_search_section()

@@ -1322,6 +1322,77 @@ What this shows:
 
 ---
 
+### Step 35 — Better search: where the trainer stops, and three searches that get further
+
+Steps 33–34 showed that the 3‑layer MONK‑2 gap is mostly search. Several of the shapes tested can represent MONK‑2 exactly, and `train()` never finds a solution. This step diagnoses where `train()` stops, then tries three searches (`search.py`). All three keep the network Boolean: the state is the weight bits, moves flip weights or rewrite a neuron's mask, and moves are scored by integer error counts.
+
+**One fact that makes local search cheap.** The exact backward pass, run on all rows instead of only the error rows, gives for every weight the exact rows where flipping it changes the output. So the change in error count of *every* single flip comes from one backward pass (`flip_deltas`, about 0.1–0.2 ms on these shapes). Tests check it against brute force.
+
+**The three searches.**
+
+1. **Tabu search.** Each step takes the best single flip that isn't tabu, even if it makes things worse. A flipped weight then stays tabu for 5–15 steps, unless flipping it would beat the best loss so far. After 2,000 steps without a new best, the search restarts from the best state with 8 random flips.
+2. **Simulated annealing, with integer‑only acceptance.** A random safe flip that adds Δ errors is accepted when ⌈Δ·c/4⌉ fresh random bits are all 0. That is Metropolis acceptance with probability 2^(−Δc/4), rounded to whole bits. The integer `c` rises from 8 to 100 over the run. **This does not break the project's rule:** there is no real‑valued temperature, only an integer and random bits, and the network itself is untouched by any number.
+3. **Neuron mask rewrites (Boolean target propagation).** For one neuron, flip its value on every row. The rows where that changes the output are the rows where the neuron decides the outcome, and on each of them the label says which value the neuron *should* take. A greedy cover then picks the mask that agrees with as many of those rows as possible. For an AND or OR neuron (and for the output OR's selection), the mask is a set of input literals, never a literal with its complement. Only that neuron's value changes, so the predicted loss is exact, and a test checks it. Each step applies the best rewrite over all neurons if it lowers the loss, and otherwise makes 4 random flips. After 100 such kicks without a new best, it returns to the best state.
+
+**Setup** (`test.py` section 21). Six shapes, all able to represent MONK‑2:
+- the four width‑4 chains of Step 32 that Step 34 proved representable;
+- the hand‑built shape of Step 33;
+- shared [8,4,4].
+
+The cases use Step 26's seeds 0–19, on the 169 MONK‑2 training rows. A *fit* is exact on all of them. Budgets are counted in moves so runs reproduce from their seed, and are set to about 60 s each:
+- `train()`: 6 restarts at `max_stuck=50`;
+- tabu: 100k steps;
+- annealing: 400k proposals;
+- rewrites: 30k steps.
+
+The tuning choices (tabu tenure, annealing schedule, rewrite kick size) were made on separate seeds (100–103), not on the evaluation seeds.
+
+**A. Where `train()` stops.** This is the state one `max_stuck=50` run ends in, as in Steps 26–32:
+
+```
+                             errors  improving  Δ=0 flips that   improving pairs        random Δ=0 walks
+                                     flips      change outputs   (mean; runs with any)  reaching an exit (mean steps)
+chain k=2 S=2 w=4 b=2         41.9    0          1.0             1.1   12/20           65%  (70)
+chain k=2 S=2 w=4 b=4         36.5    0          1.6             0.9    7/20           55%  (78)
+chain k=1 S=3 w=4 b=2         31.6    0          1.1             0.6    5/20           38%  (86)
+chain k=1 S=3 w=4 b=4         33.4    0          1.1             0.6   11/20           46%  (78)
+hand-built shape (w=6 b=3)    24.4    0          2.3             1.0    9/20           65%  (73)
+shared [8,4,4]                29.8    0          1.1             1.8   12/20           68%  (58)
+```
+
+Every run stops with no improving single flip, as it must. But these are mostly *plateaus*, not true local optima. Besides about 1–2 flips that fix as many rows as they break, there are 150–250 "silent" flips that change no output, and random walks over such neutral flips reach a state with an improving flip in 38–68% of tries, after about 60–90 steps. Improving *pairs* also exist in 5–12 of 20 runs. `train()`'s pair search missed them, because it only tries pairs that change its first error row.
+
+**B. Exact fits** (of 20 seeds) with about 60 s of moves each. Times are wall times with 16 runs in parallel.
+
+```
+                             train() ×6          tabu                anneal              rewrite
+                             fit  train  test    fit  train  test    fit  train  test    fit  train  test
+chain k=2 S=2 w=4 b=2        0    82.3   75.7    1    96.2   90.3    0    88.6   81.0    6    98.8   95.0
+chain k=2 S=2 w=4 b=4        0    83.5   75.6    2    95.3   87.6    0    88.9   81.3    9    99.3   96.4
+chain k=1 S=3 w=4 b=2        0    84.7   74.7    0    92.0   82.2    0    90.9   81.7    1    98.2   92.1
+chain k=1 S=3 w=4 b=4        0    85.8   75.0    1    95.0   85.7    0    90.9   80.9    9    99.4   95.6
+hand-built shape (w=6 b=3)   0    88.1   75.6    5    98.7   89.2    1    96.5   86.7    8    99.1   94.0
+shared [8,4,4]               0    87.0   77.3    1    97.3   89.4    0    95.1   85.8    6    99.2   95.5
+total                        0/120               10/120              1/120               39/120
+```
+
+The rewrite fits took a median of 7k–25k steps, about 26–88 s of wall time. Section 21's output has the times and standard errors for every row. Mean wall time per run was 46–124 s across methods, which is comparable: rewrite runs took the longest, at 73–124 s, against 67–94 s for `train()`.
+
+What this shows:
+
+- **Better search closes most of the MONK‑2 gap.**
+  - Neuron mask rewrites reach exact fits in 39 of 120 runs, where `train()` with the same budget reaches none.
+  - Runs that don't fit still end at 98–99% train accuracy.
+  - Test accuracy rises from 75–77% to 92–96% on every shape, including the shared [8,4,4] network, which goes from 77.3% to 95.5%.
+  - For comparison, Step 25's final MONK‑2 number (configuration chosen by 5‑fold CV) was 82.5%, and the decision tree's is 86.6%. Shared [8,4,4] has been a fixed case since Step 26, and the rewrite settings were tuned only on training fits of other seeds, so its 95.5% involves no selection on test. It is one fixed configuration, though, not the CV protocol of Step 25, and its shape was not chosen by any validation.
+- **Rewrites beat single‑flip searches because they make big, exact moves.** One rewrite can change many weights of a neuron at once, and its effect is known exactly from that neuron's sensitivity. That crosses plateaus that single flips have to wander. Tabu is second (10/120, 88–90% test), annealing last (1/120). Annealing's random proposals mostly land on silent flips, so it makes little progress in the budget, though it still beats `train()`'s test accuracy by 5–10 points.
+- **The diagnosis explains the old ceiling.** `train()` stopped on plateaus it could have walked across. Its neutral‑move option (Step 17) was off in these runs, and its pair search sees only one error row. The failures were not deep local optima.
+- **The shape matters less than the search.** With rewrites, chains bounded by k + 1 trace layers (Step 32) do as well as the shared network: 95–96% test for the width‑4, 4‑bit chains against 95.5%.
+
+**Conclusion.** The searches that work here use exactly what Boolean networks offer: exact per‑row sensitivities. Rewriting a neuron's whole mask to match its sensitivity‑derived targets is the strongest of the three, and the network stays purely Boolean throughout.
+
+---
+
 ## How This Compares to Standard (Real‑Valued) Backprop
 
 **Why real backprop is a single, cheap pass.** Differentiation is linear: the multivariate chain rule says a total derivative is a *sum* of path contributions. That linearity is what lets standard backprop cache one local Jacobian per layer during the forward pass, then compose them backward with a single matrix multiply per layer — never touching the raw data again. Cost stays proportional to network size, `O(depth × width²)`, same order as the forward pass.
@@ -1360,6 +1431,8 @@ Three more scaling dimensions worth separating out:
 | `tests/test_monk2_handbuilt.py` | The MONK-2 rule, the hand-built net's exactness, contradiction-freedom and exact backward |
 | `sat_repr.py` | Step 34: SAT encoding of "can this shape compute this function exactly?", with an exact 6-bit reduction for MONK-2 and per-solve time limits (needs python-sat, installed in `.venv`) |
 | `tests/test_sat_repr.py` | SAT encoder vs exhaustive search, symmetry breaking and counterexample refinement change no verdict, MONK-2 flat-DNF control (skipped without python-sat) |
+| `search.py` | Step 35: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation) |
+| `tests/test_search.py` | Exactness of flip deltas and rewrite predictions, Boolean and contradiction-free results, reproducibility, diagnosis side-effect free |
 | `datasets.py` | Loader for the MONK's problems (official splits, one‑hot encoded to 17 bits) |
 | `baselines.py` | Reference learners: majority label, Hamming nearest neighbour, ID3‑style decision tree |
 | `data/monks/` | MONK's problems as downloaded from the UCI ML Repository (CC BY 4.0) |
