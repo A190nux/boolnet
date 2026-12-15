@@ -1,5 +1,5 @@
 """
-test.py — Twenty-two investigations, each producing numbers to fold back into the README:
+test.py — Twenty-three investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -26,6 +26,7 @@ test.py — Twenty-two investigations, each producing numbers to fold back into 
  20. SAT: which shapes can represent MONK-2 exactly (needs python-sat, in .venv)?
  21. Better search on MONK-2: diagnosis of where train() stops; tabu, annealing, mask rewrites.
  22. Rewrites at scale: cost per step, the backward pass under fan-out, larger tasks.
+ 23. Speed: sparse weight lists, a faster mask search; identical to Step 36, timed per part.
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -2142,6 +2143,192 @@ def run_scale_density_section():
     print()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 23. Speed: sparse weight lists, bound-pruned and vectorized mask search,
+#     against the Step 36 code (loaded from git), results identical
+# ─────────────────────────────────────────────────────────────────────────────
+
+SPEED_REF_COMMIT = "1bd72be"           # Step 36
+_SPEED_REF = None
+
+
+def _speed_reference():
+    """circuits.py and search.py as of SPEED_REF_COMMIT, imported as
+    circuits_ref / search_ref (search_ref uses circuits_ref)."""
+    global _SPEED_REF
+    if _SPEED_REF is None:
+        import importlib
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        d = tempfile.mkdtemp(prefix="boolnet_ref_")
+        show = lambda f: subprocess.run(["git", "-C", here, "show", f"{SPEED_REF_COMMIT}:{f}"],
+                                        check=True, capture_output=True, text=True).stdout
+        with open(os.path.join(d, "circuits_ref.py"), "w") as fh:
+            fh.write(show("circuits.py"))
+        with open(os.path.join(d, "search_ref.py"), "w") as fh:
+            fh.write(show("search.py").replace("from circuits import", "from circuits_ref import"))
+        sys.path.insert(0, d)
+        _SPEED_REF = (importlib.import_module("circuits_ref"), importlib.import_module("search_ref"))
+    return _SPEED_REF
+
+
+def _tmin(fn, reps):
+    best = float("inf")
+    for _ in range(reps):
+        t = time.perf_counter()
+        fn()
+        best = min(best, time.perf_counter() - t)
+    return best
+
+
+def _ref_copy(net):
+    circuits_ref, _ = _speed_reference()
+    ref = circuits_ref.Circuit(net.n_inputs, net.spec, seed=0)
+    ref.set_state(net.get_state())
+    return ref
+
+
+def _speed_point(job):
+    """One Step 36 cost point: both versions from the same mid-run state."""
+    import search
+    _, search_ref = _speed_reference()
+    axis, value = job
+    n, rows, widths = 64, 2000, [32, 16]
+    if axis == "rows":
+        rows = value
+    elif axis == "width":
+        widths = [value, max(1, value // 2)]
+    elif axis == "depth":
+        widths = [32] * (value - 1) + [16]
+    else:
+        n = value
+    _, tr, _ = _scale_data("teacher", n, rows, 10, 0)
+    pd = PackedData(tr)
+    dens = 3 / n if n >= 256 else DEFAULT_DENSITY        # Step 36 D: live start
+    net = Circuit(n, _students(widths), seed=0, density=dens)
+    search.rewrite_search(net, pd, max_steps=30 if len(widths) > 4 else 100,
+                          seed=0, kick=4, patience=100)
+    ref = _ref_copy(net)
+    out = {"b_old": _tmin(lambda: ref.neuron_sensitivities(pd), 5),
+           "b_new": _tmin(lambda: net.neuron_sensitivities(pd), 5),
+           "d_old": _tmin(lambda: ref.backward_packed(pd), 2),
+           "d_new": _tmin(lambda: net.backward_packed(pd), 2)}
+    loss = search.errors_mask(net, pd).bit_count()
+    c_old = search_ref.rewrite_cache(ref, pd)
+    c_new = search.rewrite_cache(net, pd)
+
+    def old_masks():
+        for k, j in search_ref._neurons(ref):
+            search_ref.best_rewrite(ref, pd, k, j, c_old)
+
+    def new_masks():
+        c_new[4].clear()
+        search.best_rewrite_step(net, pd, loss, c_new)
+
+    out["m_old"], out["m_new"] = _tmin(old_masks, 3), _tmin(new_masks, 3)
+    S = 60
+    t = time.perf_counter()
+    ro = search_ref.rewrite_search(ref, pd, max_steps=S, seed=1, kick=4, patience=100)
+    t_old = time.perf_counter() - t
+    p = {}
+    t = time.perf_counter()
+    rn = search.rewrite_search(net, pd, max_steps=S, seed=1, kick=4, patience=100, profile=p)
+    t_new = time.perf_counter() - t
+    out["same"] = (net.get_state() == ref.get_state() and rn["steps"] == ro["steps"]
+                   and rn["best"] == ro["best"])
+    out["s_old"], out["s_new"] = t_old / rn["steps"], t_new / rn["steps"]
+    for key in ("sens_s", "masks_s", "kick_s"):
+        out[key] = p.get(key, 0) / t_new
+    return axis, value, out
+
+
+def _speed_stress(job):
+    import tasks
+    w, d = job
+    pd = PackedData(tasks.random_rows(32, 2000, seed=0))
+    net = tasks.sparse_net(32, [16] + [w] * d + [4], fanin=2, seed=0, outputs=1)
+    ref = _ref_copy(net)
+    return w, d, {"b_old": _tmin(lambda: ref.neuron_sensitivities(pd), 3),
+                  "b_new": _tmin(lambda: net.neuron_sensitivities(pd), 3),
+                  "f_old": _tmin(lambda: ref.forward_packed(pd), 3),
+                  "f_new": _tmin(lambda: net.forward_packed(pd), 3),
+                  "same": ref.neuron_sensitivities(pd)[0] == net.neuron_sensitivities(pd)[0]}
+
+
+def _speed_identity_job(job):
+    """Old and new code from the same seed: same passes, same rewrite run."""
+    import search
+    circuits_ref, search_ref = _speed_reference()
+    name, seed = job
+    if name == "monk2":
+        n, spec, pd = 17, stage_chain_spec(1, 3, 4, neck=4), PackedData(load_monks(2)[0])
+    elif name == "teacher":
+        _, tr, _ = _scale_data("teacher", 64, 2000, 10, seed)
+        n, spec, pd = 64, [('and', 32, False), ('and', 16, False)], PackedData(tr)
+    else:
+        _, tr, _ = _scale_data("mux", 4, 2000, 10, seed)
+        n, spec, pd = 20, [('and', 32, False), ('or', 16, False), ('and', 8, False)], PackedData(tr)
+    a = Circuit(n, spec, seed=seed)
+    b = circuits_ref.Circuit(n, spec, seed=seed)
+    ok = a.get_state() == b.get_state()
+    ra = search.rewrite_search(a, pd, max_steps=300, seed=seed, kick=4, patience=30)
+    rb = search_ref.rewrite_search(b, pd, max_steps=300, seed=seed, kick=4, patience=30)
+    ok &= a.get_state() == b.get_state() and (ra["steps"], ra["best"]) == (rb["steps"], rb["best"])
+    ok &= a.neuron_sensitivities(pd)[0] == b.neuron_sensitivities(pd)[0]
+    ok &= list(a.backward_packed(pd).items()) == list(b.backward_packed(pd).items())
+    ok &= a.forward_packed(pd) == b.forward_packed(pd)
+    return name, seed, ok
+
+
+def run_speed_section():
+    import search
+    print("=" * 78)
+    print("23. SPEED: SPARSE WEIGHT LISTS AND A FASTER MASK SEARCH (RESULTS IDENTICAL)")
+    print("=" * 78)
+    print(f"  Old = circuits.py / search.py at commit {SPEED_REF_COMMIT} (Step 36), loaded from git.")
+    print(f"  NumPy mask scoring: {'on' if search._np is not None and search.USE_NUMPY else 'off'}.")
+
+    print("\n  A. Identity: same seed, old and new code (300 rewrite steps, then forward,")
+    print("     sensitivities and all weight derivatives on the final net)")
+    jobs = [(nm, s) for nm in ("monk2", "teacher", "20-mux") for s in range(4)]
+    res = _parallel_map(_speed_identity_job, jobs, processes=6, label="runs")
+    for nm in ("monk2", "teacher", "20-mux"):
+        oks = [ok for name, _, ok in res if name == nm]
+        print(f"    {nm:8s} identical in {sum(oks)}/{len(oks)} seeds")
+
+    print("\n  B. Speed at the Step 36 cost points (best of several repeats; one at a time)")
+    axes = [("rows", [500, 2000, 8000, 32000]), ("width", [8, 16, 32, 64, 128]),
+            ("depth", [2, 3, 4, 6]), ("inputs", [32, 64, 128, 256, 512])]
+    jobs = [(a, v) for a, vs in axes for v in vs]
+    res = _parallel_map(_speed_point, jobs, processes=1, label="points")
+    print(f"    {'axis':7s} {'value':>6s} {'backward ms':>17s} {'mask search ms':>19s}"
+          f" {'whole step ms':>18s} {'all derivs':>10s} {'same':>5s} {'new step: back/masks/kicks':>27s}")
+    for a, v, r in res:
+        print(f"    {a:7s} {v:6d} {1e3 * r['b_old']:5.2f}→{1e3 * r['b_new']:5.2f} {r['b_old'] / r['b_new']:4.1f}×"
+              f" {1e3 * r['m_old']:6.2f}→{1e3 * r['m_new']:6.2f} {r['m_old'] / r['m_new']:4.1f}×"
+              f" {1e3 * r['s_old']:6.2f}→{1e3 * r['s_new']:5.2f} {r['s_old'] / r['s_new']:4.1f}×"
+              f" {r['d_old'] / r['d_new']:9.1f}× {str(r['same']):>5s}"
+              f"   {100 * r['sens_s']:3.0f}% / {100 * r['masks_s']:3.0f}% / {100 * r['kick_s']:3.0f}%")
+    print("     backward: neuron sensitivities (incl. the forward pass); mask search: choosing")
+    print("     one step's rewrite from the same cache; whole step: 60 rewrite steps from the")
+    print("     same state, per step (same: both runs end in the same state); all derivs: the")
+    print("     full weight-derivative backward pass used by train(), tabu and annealing.")
+    print("     The 256/512-input points start at density 3/n (Step 36 D) so the nets are live.")
+
+    print("\n  C. The backward and forward passes on the Step 36 fan-out nets")
+    jobs = [(w, d) for w in (8, 32, 128, 512) for d in (2, 4, 8)]
+    res = _parallel_map(_speed_stress, jobs, processes=1, label="nets")
+    print(f"    {'w':>4s} {'d':>2s} {'backward ms':>22s} {'forward ms':>20s} {'same':>5s}")
+    for w, d, r in res:
+        print(f"    {w:4d} {d:2d} {1e3 * r['b_old']:7.2f}→{1e3 * r['b_new']:6.2f} {r['b_old'] / r['b_new']:5.1f}×"
+              f" {1e3 * r['f_old']:6.2f}→{1e3 * r['f_new']:5.2f} {r['f_old'] / r['f_new']:5.1f}×"
+              f" {str(r['same']):>5s}")
+    print()
+
+
 if __name__ == "__main__":
     run_convergence_section()
     run_complexity_section()
@@ -2165,3 +2352,4 @@ if __name__ == "__main__":
     run_sat_section()
     run_search_section()
     run_scale_section()
+    run_speed_section()

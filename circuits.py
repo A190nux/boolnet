@@ -33,6 +33,101 @@ import random
 from bool_net import BooleanLayer, PackedData, DEFAULT_DENSITY, as_packed
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Sparse view of a layer's weights (README Step 37)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# A layer's weights stay a dense list of 0/1 rows, W[i][j], read and written
+# exactly as before. Rows and the matrix are list subclasses that note which
+# neurons (columns) a write touched, so the layer can keep, for each neuron,
+# the sorted list of inputs it requires — rebuilt only for the neurons that
+# changed. The forward pass and the backward pass's bookkeeping read those
+# lists instead of scanning every slot.
+
+class _WRow(list):
+    __slots__ = ('_layer',)
+
+    def __setitem__(self, j, v):
+        list.__setitem__(self, j, v)
+        layer = self._layer
+        if isinstance(j, int):
+            layer._dirty.add(j if j >= 0 else j + len(self))
+        else:
+            layer._stale = True
+        layer.version += 1
+
+    def __delitem__(self, j):
+        raise TypeError("a weight row's length is fixed")
+
+
+class _WMatrix(list):
+    __slots__ = ('_layer',)
+
+    def __setitem__(self, i, row):
+        list.__setitem__(self, i, self._layer._wrap_row(row))
+        self._layer._stale = True
+        self._layer.version += 1
+
+    def __delitem__(self, i):
+        raise TypeError("a weight matrix's shape is fixed")
+
+
+class CircuitLayer(BooleanLayer):
+    """BooleanLayer whose W keeps a per-neuron list of required inputs up
+    to date (`reqs()`), so passes can skip the unset slots. `version`
+    increases on every write."""
+
+    @property
+    def W(self):
+        return self._W
+
+    @W.setter
+    def W(self, rows):
+        self.version = getattr(self, 'version', 0) + 1
+        self._stale = True
+        self._dirty = set()
+        self._reqs = None
+        M = _WMatrix()
+        M._layer = self
+        list.extend(M, (self._wrap_row(r) for r in rows))
+        self._W = M
+
+    def _wrap_row(self, r):
+        row = _WRow(r)
+        row._layer = self
+        return row
+
+    def reqs(self):
+        """reqs[j]: the inputs i with W[i][j] = 1, in increasing order. The
+        lists are shared: callers must not change them."""
+        if self._stale or self._reqs is None:
+            cols = zip(*self._W) if self._W else [()] * self.output_width
+            self._reqs = [[i for i, v in enumerate(c) if v] for c in cols]
+            if len(self._reqs) < self.output_width:          # no inputs
+                self._reqs += [[] for _ in range(self.output_width - len(self._reqs))]
+            self._stale = False
+            self._dirty = set()
+        elif self._dirty:
+            W = self._W
+            for j in self._dirty:
+                self._reqs[j] = [i for i in range(self.input_width) if W[i][j]]
+            self._dirty = set()
+        return self._reqs
+
+    def __getstate__(self):
+        d = dict(self.__dict__)
+        d['_W'] = [list(r) for r in self._W]
+        d['_reqs'] = None
+        d['_dirty'] = set()
+        d['_stale'] = True
+        return d
+
+    def __setstate__(self, d):
+        rows = d.pop('_W')
+        self.__dict__.update(d)
+        self.W = rows
+
+
 def stage_chain_spec(k: int, stages: int, width: int, neck_skip: int = 1,
                      neck: int = 1) -> list:
     """`stages` stages of k AND layers of `width`; between stages an OR
@@ -110,7 +205,7 @@ class Circuit:
         rng = random.Random(seed)
         self.layers = []
         for k, w in enumerate(self.layer_widths):
-            layer = BooleanLayer(2 * self.n_sig[k], w, rng, density)
+            layer = CircuitLayer(2 * self.n_sig[k], w, rng, density)
             layer.kind = self.kinds[k]
             self.layers.append(layer)
         self.out_w = [1] * self.layer_widths[-1]
@@ -137,21 +232,18 @@ class Circuit:
 
     def _eval_layer(self, k, aug, full):
         layer = self.layers[k]
-        W = layer.W
         outs = []
         if layer.kind == 'and':
-            for j in range(layer.output_width):
+            for req in layer.reqs():
                 m = full
-                for i in range(layer.input_width):
-                    if W[i][j]:
-                        m &= aug[i]
+                for i in req:
+                    m &= aug[i]
                 outs.append(m)
         else:
-            for j in range(layer.output_width):
+            for req in layer.reqs():
                 m = 0
-                for i in range(layer.input_width):
-                    if W[i][j]:
-                        m |= aug[i]
+                for i in req:
+                    m |= aug[i]
                 outs.append(m)
         return outs
 
@@ -263,17 +355,29 @@ class Circuit:
         """cons[l][q]: (k, j, i_pos, i_neg) for every neuron j of a layer k
         that reads hidden neuron q of layer l, with the aug indices of q and
         ¬q in k's input."""
+        key = tuple(layer.version for layer in self.layers)
+        cached = getattr(self, '_cons_cache', None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
         cons = [[[] for _ in range(w)] for w in self.layer_widths]
         for k in range(1, len(self.layers)):
-            W = self.layers[k].W
             m = self.n_sig[k]
+            # signal position -> (layer, neuron) for k's hidden sources
+            where = []
             for l in self.sources[k]:
-                off = self.offsets[k][l]
-                for q in range(self.layer_widths[l]):
-                    ip, ineg = off + q, off + q + m
-                    for j in range(self.layers[k].output_width):
-                        if W[ip][j] or W[ineg][j]:
-                            cons[l][q].append((k, j, ip, ineg))
+                where.extend((l, q) for q in range(self.layer_widths[l]))
+            n_hidden = len(where)
+            for j, req in enumerate(self.layers[k].reqs()):
+                seen = set()
+                for i in req:
+                    pos = i if i < m else i - m
+                    if pos >= n_hidden or pos in seen:
+                        continue
+                    seen.add(pos)
+                    l, q = where[pos]
+                    cons[l][q].append((k, j, pos, pos + m))
+        # appended k-major, then j: the same order as the dense scan gave
+        self._cons_cache = (key, cons)
         return cons
 
     def neuron_sensitivities(self, pd: PackedData, stats: dict = None):
@@ -316,8 +420,7 @@ class Circuit:
         final_out = one
         not_out = ~final_out & full
 
-        reqs = [[[i for i in range(layer.input_width) if layer.W[i][j]]
-                 for j in range(layer.output_width)] for layer in self.layers]
+        reqs = [layer.reqs() for layer in self.layers]
         cons = self._consumers()
         live = [None] * (last + 1)
         live[last] = [bool(w) for w in self.out_w]

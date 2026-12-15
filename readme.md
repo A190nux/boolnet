@@ -1497,6 +1497,58 @@ Fan‑out and reconvergence, the reason the exact backward pass was hard to buil
 
 ---
 
+### Step 37 — Speed in Python: sparse weight lists and a faster mask search, results identical
+
+Step 36 named two costs: the dense weight scans in the forward and backward passes, and the greedy mask search. This step makes both cheaper in plain Python, plus NumPy where it helps. The interfaces stay the same, so the algorithm can keep changing. Weights stay bits, and every operation is still Boolean or an integer count. There is no C or CUDA; those wait until the algorithm is mostly settled.
+
+**Results are identical.** Section 23 of `test.py` loads `circuits.py` and `search.py` from the Step 36 commit (`1bd72be`) out of git and runs both versions from the same seeds. The forward pass, every neuron sensitivity, every weight derivative (in the same order), whole 300‑step rewrite runs, and tabu and annealing trajectories all match. It checks 12 seeded runs on MONK‑2, a 64‑input teacher and 20‑mux, all 18 Step 36 cost points, and all 12 fan‑out networks. `tests/test_speed.py` checks the same properties quickly.
+
+**What changed.**
+1. **Sparse weight lists** (`circuits.py`).
+   - A `Circuit` layer's `W` is still a dense list of 0/1 rows, read and written as before. Its rows and the matrix are now list subclasses that note which neurons a write touched.
+   - The layer keeps each neuron's sorted list of required inputs (`layer.reqs()`) and rebuilds it only for the neurons that changed. That covers flips, row replacement, slice writes, reassigning `W`, `set_state` and pickling (tests check each).
+   - The forward pass, the reader lists (`_consumers`, now cached until a weight changes) and the backward pass's required‑literal lists read these lists instead of scanning every slot.
+2. **Bound pruning of the rewrite step** (`search.best_rewrite_step`).
+   - A rewrite of neuron *j* cannot end below `|wrong rows where j has no say|`, the errors it can't touch. Neurons are searched in order of that bound, and the search stops once the bound can't beat the best rewrite found.
+   - Ties still go to the first neuron in the old order, so the chosen rewrite is the same.
+   - In two profiled runs it skipped 23% and 45% of the sensitive neurons.
+3. **Vectorized literal scoring** (`search._best_mask`).
+   - Each climb step scores every candidate literal at once, as NumPy popcounts over a (literals × 64‑row words) array built once per layer per step.
+   - The forbidden‑pair check is derived from the (small) current mask instead of looping over all literals.
+   - Below 256 literal‑words, or without NumPy ≥ 2 (the project `.venv` has none), the Python loop runs instead. A test checks that both paths give the same runs.
+
+**Speed at the Step 36 cost points.** Each point is the best of several repeats, run one at a time, with old and new code started from the same mid‑run state.
+
+```
+                    backward pass        mask search          whole rewrite step     all weight     new step:
+                    (sensitivities)      (one step's choice)                         derivatives    backward / masks / kicks
+rows      500      0.38 → 0.16  2.4×     1.98 →  1.19  1.7×    3.00 →  1.69  1.8×       1.3×        12% / 64% / 20%
+         2000      0.45 → 0.21  2.1×     2.00 →  0.92  2.2×    3.05 →  1.69  1.8×       1.3×        15% / 54% / 27%
+        32000      0.95 → 0.74  1.3×    19.39 →  7.60  2.6×   21.68 →  8.83  2.5×       1.1×         9% / 82% /  5%
+width  [8,4]       0.12 → 0.07  1.7×     0.95 →  0.46  2.1×    1.13 →  0.69  1.6×       1.1×        13% / 69% / 11%
+     [128,64]      2.21 → 0.72  3.1×     4.37 →  1.51  2.9×   11.35 →  6.62  1.7×       1.5×        13% / 23% / 59%
+depth   6          2.11 → 1.52  1.4×     9.86 →  4.11  2.4×   12.51 →  6.91  1.8×       1.2×        26% / 56% / 16%
+inputs  128        0.57 → 0.24  2.4×     7.18 →  3.19  2.3×    8.95 →  4.04  2.2×       1.2×         7% / 78% / 12%
+        512        1.66 → 0.22  7.4×    33.95 → 11.00  3.1×   44.80 → 14.24  3.1×       1.3×         2% / 85% / 11%
+```
+
+(All times in ms; section 23 has all 18 points.) On the Step 36 fan‑out networks, the backward pass is 1.3–4.4× faster up to width 128 and 13–18× faster at width 512. The forward pass is 2–78× faster.
+
+What this shows:
+
+- **A whole rewrite step is 1.5–3.1× faster.** Most points sit around 1.8×. The gains are larger with many rows or many inputs, where the mask search dominated.
+- **The dense‑scan cost is gone where it mattered.** The forward pass gains up to 78× and the sensitivity pass up to 18×. The backward pass is now 2–26% of a step.
+- **The full weight‑derivative pass gains only 1.1–1.5×.** That pass is used by `train()`, tabu and annealing. It must report a derivative for every *unset* weight too (adding a literal), so its last loop is dense by nature.
+- **The mask search is still the main cost,** at 23–85% of a step. NumPy popcounts turn out to be only about 1.5× faster than Python's own big‑integer ones, which already run in C. Most of the remaining time is real counting work, not interpreter overhead.
+- **Kicks are now visible: 5–59% of a step,** and 59% at width 128. A kick draws one random number for every weight (`rng.sample` over the whole weight list) to pick a few. Drawing fewer would change which weights get kicked, so the runs would no longer be identical. It is left as is.
+
+**Next, if more speed is wanted in Python:**
+- run each neuron's climb only on the rows it decides (a median of 10–35% of rows);
+- batch the climbs of a layer's neurons into one array pass;
+- make kicks draw only the weights they use. This changes trajectories, so it needs your go‑ahead.
+
+---
+
 ## How This Compares to Standard (Real‑Valued) Backprop
 
 **Why real backprop is a single, cheap pass.** Differentiation is linear: the multivariate chain rule says a total derivative is a *sum* of path contributions. That linearity is what lets standard backprop cache one local Jacobian per layer during the forward pass, then compose them backward with a single matrix multiply per layer — never touching the raw data again. Cost stays proportional to network size, `O(depth × width²)`, same order as the forward pass.
@@ -1529,15 +1581,16 @@ Three more scaling dimensions worth separating out:
 | `bool_net.py` | Full multi‑layer Boolean neural network with backpropagation |
 | `tests/test_bool_net.py` | Fast regression tests (~6s): backward exactness vs brute force, convergence, reproducibility, regularization. Run `python3 -m unittest discover -s tests -v` |
 | `test.py` | Slower experiment harness that produces the README's numbers (section 5 uses all CPU cores) |
-| `circuits.py` | Generalized networks (Steps 30–32): masked OR layers, raw-input skips, reads of earlier layers, stage chains with neck skips or wide necks; exact stem-analysis backward for AND/OR gates on any layered DAG, settling traces on sets at cut layers |
+| `circuits.py` | Generalized networks (Steps 30–32): masked OR layers, raw-input skips, reads of earlier layers, stage chains with neck skips or wide necks; exact stem-analysis backward for AND/OR gates on any layered DAG, settling traces on sets at cut layers; per-neuron sparse literal lists kept up to date on every weight write (Step 37) |
 | `tests/test_circuits.py` | Circuit backward vs brute force (incl. neck skips and wide necks), all-AND Circuit = BooleanNetwork, the De Morgan OR/AND equivalence, stage-chain trace bounds, post-dominators and cut validation |
 | `monk2_handbuilt.py` | Step 33: a hand-built 2-stage wide-neck chain that computes MONK-2 exactly, and a helper to perturb it |
 | `tests/test_monk2_handbuilt.py` | The MONK-2 rule, the hand-built net's exactness, contradiction-freedom and exact backward |
 | `sat_repr.py` | Step 34: SAT encoding of "can this shape compute this function exactly?", with an exact 6-bit reduction for MONK-2 and per-solve time limits (needs python-sat, installed in `.venv`) |
 | `tests/test_sat_repr.py` | SAT encoder vs exhaustive search, symmetry breaking and counterexample refinement change no verdict, MONK-2 flat-DNF control (skipped without python-sat) |
-| `search.py` | Steps 35–36: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation); `brute_sensitivities` for checking the backward pass |
+| `search.py` | Steps 35–36: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation); `brute_sensitivities` for checking the backward pass; bound-pruned rewrite steps and optional NumPy literal scoring (Step 37) |
 | `tests/test_search.py` | Exactness of flip deltas and rewrite predictions, Boolean and contradiction-free results, reproducibility, diagnosis side-effect free |
 | `tasks.py` | Step 36: larger synthetic tasks — multiplexers (6–37 inputs) and random teacher networks — and sparse random AND/OR nets for timing the backward pass |
+| `tests/test_speed.py` | Step 37: sparse weight lists follow every kind of write (flips, rows, slices, reassignment, `set_state`, pickling); forward and reader lists equal the dense scans; the bound-pruned rewrite step equals the exhaustive one; NumPy and Python mask scoring give the same runs |
 | `tests/test_tasks.py` | Multiplexer labels and splits, teacher labels and balance, sparse-net fan-in, `neuron_sensitivities` vs brute force, time caps keep the best state |
 | `datasets.py` | Loader for the MONK's problems (official splits, one‑hot encoded to 17 bits) |
 | `baselines.py` | Reference learners: majority label, Hamming nearest neighbour, ID3‑style decision tree |
@@ -1683,11 +1736,15 @@ Use random subsets of error rows to compute derivative counts, improving scalabi
 
 `backward_packed()` is now the one‑pass chain rule plus exact stem analysis. Its cost is the one‑pass sweep plus local work at reconvergent fan‑out, within about 2× of the one‑pass rule and 11× faster than re‑simulation at width 32, depth 8. What stays open is a worst‑case bound. A stem's trace never runs past its immediate post‑dominator, but in trained networks that is usually the output OR (Step 29). In practice traces are short: 78–86% of first‑layer stems settle within two layers. Step 32 gives a bound of `k + 1` layers for stage chains with narrow necks. Step 36 adds that in practice tracing is not the cost: on networks up to 4,116 neurons with fan‑out up to 84, traces run 1.3–5.1 layers and take about 2% of the backward pass. A worst‑case bound for general networks is still open.
 
-### 8. Sparse weight storage (new, Step 36)
+### 8. Sparse weight storage ✅ Done (Step 37)
+
+*Done:* each `Circuit` layer keeps its neurons' set literals up to date on every write, and the forward pass and backward bookkeeping read those. The forward pass is 2–78× faster and the sensitivity pass up to 18×, with identical results. The full weight‑derivative pass stays mostly dense: it must score every unset weight too. Original note:
 
 Each layer stores a dense input × output weight list, and the forward pass and backward bookkeeping scan every slot. From width 128 up those scans are 70–96% of the backward pass, while trained and random sparse networks set only a few weights per neuron. Keeping each neuron's set literals, updated on every flip and rewrite, would make these passes proportional to the set weights. This is the main backward‑pass cost left.
 
-### 9. Faster mask search (new, Step 36)
+### 9. Faster mask search 🔶 Partly done (Step 37)
+
+*Partly done:* bound pruning skips neurons that can't win, and NumPy scores all candidate literals at once. The mask search is 1.7–3.2× faster, but it is still 23–85% of a step. Still open: running climbs only on each neuron's decided rows, batching a layer's climbs, caching across steps, and the sparser default init for many inputs. Original note:
 
 The greedy mask search is 52–92% of a rewrite step. Ways to cut it: only score literals that disagree with some target row, keep popcounts between steps for neurons whose inputs didn't change, or score on a sample of rows (item 6). A sparser default init for many inputs (about 3 literals per neuron, density `3/n`) also keeps networks over 512 inputs from starting dead.
 

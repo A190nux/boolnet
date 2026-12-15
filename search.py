@@ -32,6 +32,20 @@ their seed. Each search keeps and restores the best state it saw.
 import random
 import time
 
+try:                                     # optional: vectorized mask search
+    import numpy as _np
+    if not hasattr(_np, 'bitwise_count'):           # NumPy < 2.0
+        _np = None
+except ImportError:
+    _np = None
+
+# Score candidate literals with NumPy when a layer has at least this many
+# literal-words (literals × 64-row words); below it the Python loop is as
+# fast. Both give identical results (README Step 37). Set USE_NUMPY = False
+# to force the Python loop.
+USE_NUMPY = True
+NUMPY_MIN_WORDS = 256
+
 from bool_net import PackedData, train
 
 
@@ -276,14 +290,32 @@ def _neurons(net):
     return out + [('out', None)]
 
 
-def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs):
+def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs, arr=None):
     """Greedy: the set of literal indices whose AND (or OR) agrees with the
     most rows of req1 (want 1) and req0 (want 0). Hill-climbs by single
     literal additions and removals (the best strict gain each time, first in
     literal order on ties) from the empty mask and from `current`; returns
     the better (mask, score). Additions are scored incrementally: one AND /
-    OR with the literal and two popcounts."""
+    OR with the literal and two popcounts. `arr`: the literals as a NumPy
+    (literals × words) uint64 array; if given, every addition of one climb
+    step is scored in one vectorized pass (same result)."""
     req0 = req0 & full
+    if arr is not None:
+        nbytes = arr.shape[1] * 8
+
+        def words(x):
+            return _np.frombuffer(x.to_bytes(nbytes, 'little'), dtype=_np.uint64)
+
+        def add_gains(v):
+            if is_and:
+                a, b = req0 & v, req1 & v
+                ca = _np.bitwise_count(arr & words(a)).sum(axis=1, dtype=_np.int64)
+                cb = _np.bitwise_count(arr & words(b)).sum(axis=1, dtype=_np.int64)
+                return (a.bit_count() - b.bit_count()) - ca + cb
+            off = ~v & full
+            c1 = _np.bitwise_count(arr & words(req1 & off)).sum(axis=1, dtype=_np.int64)
+            c0 = _np.bitwise_count(arr & words(req0 & off)).sum(axis=1, dtype=_np.int64)
+            return c1 - c0
 
     def value(mask):
         if is_and:
@@ -313,7 +345,22 @@ def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs):
                 for t in range(len(order) - 1, -1, -1):
                     without[order[t]] = (pre[t] & suf) if is_and else (pre[t] | suf)
                     suf = (suf & lits[order[t]]) if is_and else (suf | lits[order[t]])
-            for i in range(len(lits)):
+            if arr is not None:
+                g = add_gains(v)
+                for i in mask:
+                    w = without[i]
+                    g[i] = ((req1 & w).bit_count() + (req0 & ~w).bit_count()) - s
+                for p in mask:                  # pairs are symmetric
+                    i = forbid_pairs.get(p)
+                    if i is not None and i not in mask:
+                        g[i] = 0
+                i = int(_np.argmax(g))
+                if g[i] > 0:
+                    best_gain, best_i = int(g[i]), i
+                lits_loop = ()
+            else:
+                lits_loop = range(len(lits))
+            for i in lits_loop:
                 if i in mask:
                     w = without[i]
                     g = ((req1 & w).bit_count() + (req0 & ~w).bit_count()) - s
@@ -347,11 +394,11 @@ def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs):
 def best_rewrite(net, pd, k, j, cache=None):
     """(new loss, mask) for the best greedy rewrite of one neuron's mask
     (k = 'out': the output OR's selection out_w), or None if the neuron has
-    no say on any row. `cache` = (sens, aug_inputs, outputs, output mask)
-    from rewrite_cache(); computed here if not given."""
+    no say on any row. `cache` = (sens, aug_inputs, outputs, output mask,
+    arrays) from rewrite_cache(); computed here if not given."""
     if cache is None:
         cache = rewrite_cache(net, pd)
-    sens_all, aug, outs, base = cache
+    sens_all, aug, outs, base = cache[:4]
     full = pd.full
     wrong = base ^ pd.y_mask
     if k == 'out':
@@ -374,7 +421,8 @@ def best_rewrite(net, pd, k, j, cache=None):
     want = (cur_val ^ wrong) & full
     req1 = sens & want
     req0 = sens & ~want & full
-    mask, s = _best_mask(lits, req1, req0, full, is_and, current, forbid)
+    arr = _literal_array(cache, k, lits, pd.n_rows)
+    mask, s = _best_mask(lits, req1, req0, full, is_and, current, forbid, arr)
     new_loss = (wrong & ~sens).bit_count() + sens.bit_count() - s
     return new_loss, mask
 
@@ -382,13 +430,75 @@ def best_rewrite(net, pd, k, j, cache=None):
 def rewrite_cache(net, pd, stats=None):
     """Everything a rewrite step needs, from one exact backward pass (which
     includes the forward pass): every neuron's sensitivity, every layer's
-    augmented inputs and outputs, and the network output."""
+    augmented inputs and outputs, the network output, and a dict that
+    collects each layer's literals as a NumPy array when first needed."""
     sens, aug, outs = net.neuron_sensitivities(pd, stats)
     y = 0
     for j, w in enumerate(net.out_w):
         if w:
             y |= outs[-1][j]
-    return sens, aug, outs, y
+    return sens, aug, outs, y, {}
+
+
+def _literal_array(cache, k, lits, n_rows):
+    """The layer's literals as a (literals × words) uint64 array, or None
+    when the Python loop is used (no NumPy, USE_NUMPY off, or too small)."""
+    if _np is None or not USE_NUMPY or len(cache) < 5 or not lits:
+        return None
+    nw = (n_rows + 63) // 64
+    if len(lits) * nw < NUMPY_MIN_WORDS:
+        return None
+    arrays = cache[4]
+    arr = arrays.get(k)
+    if arr is None:
+        nb = nw * 8
+        arr = _np.frombuffer(b''.join(x.to_bytes(nb, 'little') for x in lits),
+                             dtype=_np.uint64).reshape(len(lits), nw)
+        arrays[k] = arr
+    return arr
+
+
+def best_rewrite_step(net, pd, loss, cache, profile=None):
+    """The best improving rewrite over all neurons: (new loss, k, j, mask)
+    with the lowest new loss, ties to the first neuron in _neurons order —
+    or None if no rewrite lowers the loss. A neuron's rewrite can't end
+    below its lower bound |wrong rows where it has no say| (it can at best
+    get every row it decides right), so neurons are searched in order of
+    that bound and skipped once it can't beat the best found (README Step
+    37). Same answer as searching every neuron."""
+    sens_all, _, _, base = cache[:4]
+    wrong = base ^ pd.y_mask
+    order = []
+    for idx, (k, j) in enumerate(_neurons(net)):
+        if k == 'out':
+            lb = 0
+        else:
+            sens = sens_all[k][j]
+            if not sens:
+                continue
+            lb = (wrong & ~sens).bit_count()
+        if profile is not None:
+            profile['scored'] = profile.get('scored', 0) + 1
+        if lb < loss:
+            order.append((lb, idx, k, j))
+    order.sort(key=lambda t: (t[0], t[1]))
+    best = None                       # (new loss, idx, k, j, mask)
+    for lb, idx, k, j in order:
+        if best is not None and (lb > best[0] or (lb == best[0] and idx > best[1])):
+            if lb > best[0]:
+                break
+            continue
+        res = best_rewrite(net, pd, k, j, cache)
+        if profile is not None:
+            profile['searched'] = profile.get('searched', 0) + 1
+        if res is None:
+            continue
+        nl, mask = res
+        if nl < loss and (best is None or (nl, idx) < (best[0], best[1])):
+            best = (nl, idx, k, j, mask)
+    if best is None:
+        return None
+    return best[0], best[2], best[3], best[4]
 
 
 def brute_sensitivities(net, pd):
@@ -442,8 +552,10 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
     max_time: also stop after this many seconds (README Step 36; runs are
     then not reproducible step for step). profile: a dict that collects the
     time spent in the backward pass ('sens_s'), the mask searches
-    ('masks_s') and everything else, the number of sensitive neurons scored
-    ('scored'), and the backward pass's signal and stem counts."""
+    ('masks_s') and everything else, the number of sensitive neurons
+    ('scored'), how many of them had their mask searched ('searched'; the
+    rest were ruled out by their bound, Step 37), the time in kicks and
+    restarts ('kick_s'), and the backward pass's signal and stem counts."""
     rng = random.Random(seed)
     clock = time.perf_counter
     t_start = clock()
@@ -458,19 +570,10 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
         if max_time is not None and clock() - t_start > max_time:
             break
         r.steps = step
-        cand = None
         t0 = clock()
         cache = rewrite_cache(net, pd, profile)
         t1 = clock()
-        for k, j in _neurons(net):
-            res = best_rewrite(net, pd, k, j, cache)
-            if res is None:
-                continue
-            if profile is not None:
-                profile['scored'] = profile.get('scored', 0) + 1
-            nl, mask = res
-            if nl < loss and (cand is None or nl < cand[0]):
-                cand = (nl, k, j, mask)
+        cand = best_rewrite_step(net, pd, loss, cache, profile)
         if profile is not None:
             profile['sens_s'] = profile.get('sens_s', 0) + t1 - t0
             profile['masks_s'] = profile.get('masks_s', 0) + clock() - t1
@@ -483,10 +586,13 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
                 raise AssertionError(f"rewrite predicted {nl} errors, got {loss}")
         else:
             since += 1
+            t2 = clock()
             if since >= patience:
                 net.set_state(best_state)
                 since = 0
             _kick(net, rng, wids, kick)
+            if profile is not None:
+                profile['kick_s'] = profile.get('kick_s', 0) + clock() - t2
             loss = errors_mask(net, pd).bit_count()
         r.note(loss, step)
         if loss < best:
