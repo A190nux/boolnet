@@ -131,3 +131,93 @@ class TestFasterRewrites(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStep38Options(unittest.TestCase):
+    """README Step 38: lazy kicks, row-restricted and batched climbs."""
+
+    def setUp(self):
+        self.saved = (search.USE_NUMPY, search.NUMPY_MIN_WORDS)
+
+    def tearDown(self):
+        search.USE_NUMPY, search.NUMPY_MIN_WORDS = self.saved
+
+    def test_lazy_kick_flips_n_distinct_safe_weights(self):
+        net = Circuit(10, [('and', 6, False), ('and', 3, False)], seed=0)
+        wids = list(net.all_weight_ids())
+        rng = random.Random(1)
+        for _ in range(50):
+            before = net.get_state()
+            search._kick(net, rng, wids, 5, 'lazy')
+            self.assertFalse(net.has_contradiction())
+            changed = sum(a != b for La, Lb in zip(before[0], net.get_state()[0])
+                          for ra, rb in zip(La, Lb) for a, b in zip(ra, rb))
+            changed += sum(a != b for a, b in zip(before[1], net.out_w))
+            self.assertEqual(changed, 5)
+
+    def test_lazy_and_shuffle_pick_from_the_same_distribution(self):
+        # one flip: both pick a uniformly random safe weight
+        net = Circuit(4, [('and', 2, False)], seed=3)
+        wids = list(net.all_weight_ids())
+        safe = [w for w in wids if net.is_safe_flip(w)]
+        state = net.get_state()
+        trials = 6000
+        for draw in ('shuffle', 'lazy'):
+            rng = random.Random(7)
+            counts = {w: 0 for w in safe}
+            for _ in range(trials):
+                net.set_state(state)
+                search._kick(net, rng, wids, 1, draw)
+                for w in safe:
+                    net.flip_weight(w)
+                    if net.get_state() == state:
+                        counts[w] += 1
+                        net.flip_weight(w)
+                        break
+                    net.flip_weight(w)
+            expect = trials / len(safe)
+            for w, c in counts.items():
+                self.assertLess(abs(c - expect), 5 * expect ** 0.5, (draw, w, c, expect))
+
+    def test_modes_give_the_same_runs(self):
+        if search._np is None:
+            self.skipTest("NumPy >= 2 not available")
+        search.NUMPY_MIN_WORDS = 0
+        tr, _ = tasks.multiplexer(3, 1024, 0, seed=0)
+        pd = PackedData(tr)
+        spec = [('and', 10, False), ('or', 6, False), ('and', 4, False)]
+        out = []
+        for mode in ('plain', 'rows', 'batch'):
+            net = Circuit(11, spec, seed=2)
+            r = search.rewrite_search(net, pd, max_steps=150, seed=2, kick=4, patience=20,
+                                      mask_mode=mode)
+            out.append((net.get_state(), r['steps'], r['best']))
+        self.assertEqual(out[0], out[1])
+        self.assertEqual(out[0], out[2])
+
+    def test_batched_climbs_equal_single_climbs(self):
+        if search._np is None:
+            self.skipTest("NumPy >= 2 not available")
+        rng = random.Random(0)
+        R = 300
+        full = (1 << R) - 1
+        m = 12
+        base = [rng.getrandbits(R) for _ in range(m)]
+        lits = base + [~x & full for x in base]
+        nw = (R + 63) // 64
+        arr = search._np.frombuffer(b''.join(x.to_bytes(nw * 8, 'little') for x in lits),
+                                    dtype=search._np.uint64).reshape(len(lits), nw)
+        forbid = search._forbid_map(2 * m)
+        for is_and in (True, False):
+            jobs = []
+            for _ in range(20):
+                sens = rng.getrandbits(R)
+                want = rng.getrandbits(R)
+                start = set(rng.sample(range(m), 3))
+                jobs.append((sens & want, sens & ~want & full, start))
+            batch = search._best_masks_batch(lits, arr, jobs, full, is_and, forbid)
+            for (r1, r0, start), got in zip(jobs, batch):
+                # _best_mask runs two climbs; check each start separately
+                one = search._best_mask(lits, r1, r0, full, is_and, start, forbid, arr)
+                empty = search._best_masks_batch(lits, arr, [(r1, r0, set())], full, is_and, forbid)[0]
+                self.assertEqual(max(empty, got, key=lambda t: t[1]), one)

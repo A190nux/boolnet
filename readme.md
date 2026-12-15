@@ -1549,6 +1549,68 @@ What this shows:
 
 ---
 
+### Step 38 — Three more speedups: lazy kicks help, row‑restricted and batched climbs don't
+
+Step 37 left three candidate speedups:
+- kicks that draw only the weights they use;
+- running each neuron's climb on the rows it decides;
+- batching a layer's climbs into one array pass.
+
+All three are now options of `rewrite_search` (`kick_draw='lazy'`, `mask_mode='rows'` or `'batch'`). After the measurements below, lazy kicks became the default; earlier sections pin the old kick, so Steps 35–37 still reproduce from their seeds. Section 24 of `test.py` measures speed and identity against Step 37 (commit `aaab871`, loaded from git), and the accuracy effect of the one change that alters results. Weights and operations stay Boolean; only how the code computes the same quantities changed.
+
+**Identity.** With the default kick, all three mask modes reproduce Step 37 exactly: the same final weights, steps and best loss, in 12 of 12 seeded runs each (MONK‑2, a 64‑input teacher with 8,000 rows, 20‑mux). Tests also check that a batched climb equals the single climb on random problems.
+
+**Speed at the Step 36 cost points** (one at a time):
+
+```
+                 mask search ms (one step's choice)        one kick (4 flips) ms         rewrite step ms (100 steps)     kick share
+                 plain     rows           batch            shuffle   lazy                shuffle   lazy                 shuffle → lazy
+rows     2000     0.87    2.11  0.4×      0.82  1.1×         0.81    0.041   20×           1.61    1.21  1.3×            28% → 0%
+        32000     7.50   25.26  0.3×      7.70  1.0×         0.81    0.042   19×           8.66    8.05  1.1×             5% → 0%
+width  [8,4]      0.43    0.43  1.0×      0.44  1.0×         0.18    0.026    7×           0.67    0.58  1.1×            12% → 1%
+     [128,64]     1.40    2.44  0.6×      1.37  1.0×         5.22    0.138   38×           6.49    2.69  2.4×            61% → 0%
+depth   6         3.74    5.17  0.7×      3.16  1.2×         2.13    0.094   23×           6.51    5.09  1.3×            18% → 0%
+inputs  512       8.80   34.16  0.3×      9.11  1.0×         5.44    0.208   26×          12.64   10.22  1.2×            11% → 0%
+```
+
+(Section 24 has all 11 points.)
+
+- **Lazy kicks:** a kick is 7–38× faster, kicks fall from 5–61% of a step to about 0%, and a whole rewrite step is 1.1–1.3× faster (2.4× at width 128).
+- **Row‑restricted climbs are slower,** 0.3–1.0×. Gathering a neuron's rows out of the packed literals costs more than it saves: it unpacks a layer's bits once per step and repacks each neuron's slice. Packed popcounts over all rows are already cheap.
+- **Batched climbs give nothing,** 1.0–1.2×. They give up Step 37's bound‑ordered early stop, and what remains per climb step is Python work (removal gains, the argmax, converting each mask to an array), not popcounts.
+
+**Do lazy kicks change accuracy?** A kick takes the first `n` safe weights of a uniformly random order of all weights. The old code shuffles the whole list; the lazy code draws distinct weights one at a time until it has `n` safe ones. Both pick from the same distribution (a test checks this), but for a given seed they pick different weights, so individual runs diverge. The question is whether the outcomes differ beyond seed noise.
+
+```
+MONK-2, Step 35 shapes and settings (30k steps, kick 4), 40 seeds per shape, equal step budgets:
+                              exact fits              test accuracy
+                              shuffle   lazy          shuffle       lazy
+chain k=2 S=2 w=4 b=2          14/40    21/40         95.7 ± 0.5    96.5 ± 0.5
+chain k=2 S=2 w=4 b=4          19/40    18/40         96.5 ± 0.4    96.5 ± 0.4
+chain k=1 S=3 w=4 b=2           8/40    12/40         92.9 ± 0.5    92.8 ± 0.5
+chain k=1 S=3 w=4 b=4          21/40    16/40         95.6 ± 0.3    95.9 ± 0.3
+hand-built shape (w=6 b=3)     20/40    13/40         94.5 ± 0.4    93.8 ± 0.5
+shared [8,4,4]                 11/40    11/40         95.2 ± 0.4    95.2 ± 0.5
+all shapes                     93/240   91/240        95.1          95.1
+
+Step 36 tasks, 120 s cap each (equal wall time), 10 seeds per task, 13 tasks:
+all tasks                      72/130   81/130        test differs by > 2 standard errors on 1 of 13 tasks
+                                                      (37-mux, 32,000 rows: 97.1 ± 0.5 → 98.7 ± 0.5)
+```
+
+- **No, lazy kicks don't cost accuracy.**
+  - On MONK‑2 at equal step budgets, fits go from 93 to 91 of 240. That is −0.8 ± 4.4 points, well inside seed noise, and mean test accuracy is the same (95.1% vs 95.1%, ±0.3).
+  - Single shapes move by up to 7 fits of 40 in either direction. That is the size of seed‑to‑seed variation for one shape: each shape's ± is about 3 fits.
+- **At equal wall time they are slightly ahead,** but not significantly. Fits go from 72 to 81 of 130 (+6.9 ± 6.1 points). One of 13 tasks differs in test accuracy by more than 2 standard errors (37‑mux with 32,000 rows, +1.6 points). With 13 comparisons, one such difference is about what chance gives.
+- **What changes, exactly:** which weights each kick flips, and so each run's trajectory after its first kick. Not the distribution of kicks, and not any rewrite. Runs from a given seed no longer match Steps 35–37.
+
+**Conclusion.**
+- Lazy kicks are a pure speed gain, about 1.2–1.3× per rewrite step and 2.4× on the widest network, with no measurable cost in accuracy.
+- The two identical‑result ideas don't pay in Python. The mask search's remaining cost is popcount work plus per‑climb Python bookkeeping, and moving data around doesn't shrink either.
+- **Lazy kicks are now the default** (`kick_draw='lazy'` in `rewrite_search` and `tabu_search`). Every earlier section of `test.py` that reproduces a published run from its seed (sections 21–24, Steps 35–38, including the identity checks against the Step 36 and Step 37 code) passes `kick_draw='shuffle'` explicitly, so their numbers still reproduce exactly. New work uses lazy kicks.
+
+---
+
 ## How This Compares to Standard (Real‑Valued) Backprop
 
 **Why real backprop is a single, cheap pass.** Differentiation is linear: the multivariate chain rule says a total derivative is a *sum* of path contributions. That linearity is what lets standard backprop cache one local Jacobian per layer during the forward pass, then compose them backward with a single matrix multiply per layer — never touching the raw data again. Cost stays proportional to network size, `O(depth × width²)`, same order as the forward pass.
@@ -1587,10 +1649,10 @@ Three more scaling dimensions worth separating out:
 | `tests/test_monk2_handbuilt.py` | The MONK-2 rule, the hand-built net's exactness, contradiction-freedom and exact backward |
 | `sat_repr.py` | Step 34: SAT encoding of "can this shape compute this function exactly?", with an exact 6-bit reduction for MONK-2 and per-solve time limits (needs python-sat, installed in `.venv`) |
 | `tests/test_sat_repr.py` | SAT encoder vs exhaustive search, symmetry breaking and counterexample refinement change no verdict, MONK-2 flat-DNF control (skipped without python-sat) |
-| `search.py` | Steps 35–36: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation); `brute_sensitivities` for checking the backward pass; bound-pruned rewrite steps and optional NumPy literal scoring (Step 37) |
+| `search.py` | Steps 35–36: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation); `brute_sensitivities` for checking the backward pass; bound-pruned rewrite steps and optional NumPy literal scoring (Step 37); lazy kicks and row-restricted / batched climbs as options (Step 38) |
 | `tests/test_search.py` | Exactness of flip deltas and rewrite predictions, Boolean and contradiction-free results, reproducibility, diagnosis side-effect free |
 | `tasks.py` | Step 36: larger synthetic tasks — multiplexers (6–37 inputs) and random teacher networks — and sparse random AND/OR nets for timing the backward pass |
-| `tests/test_speed.py` | Step 37: sparse weight lists follow every kind of write (flips, rows, slices, reassignment, `set_state`, pickling); forward and reader lists equal the dense scans; the bound-pruned rewrite step equals the exhaustive one; NumPy and Python mask scoring give the same runs |
+| `tests/test_speed.py` | Steps 37–38: sparse weight lists follow every kind of write (flips, rows, slices, reassignment, `set_state`, pickling); forward and reader lists equal the dense scans; the bound-pruned rewrite step equals the exhaustive one; NumPy and Python mask scoring give the same runs; lazy kicks flip n distinct safe weights from the same distribution as the shuffle; row-restricted and batched climbs give the same runs |
 | `tests/test_tasks.py` | Multiplexer labels and splits, teacher labels and balance, sparse-net fan-in, `neuron_sensitivities` vs brute force, time caps keep the best state |
 | `datasets.py` | Loader for the MONK's problems (official splits, one‑hot encoded to 17 bits) |
 | `baselines.py` | Reference learners: majority label, Hamming nearest neighbour, ID3‑style decision tree |
@@ -1744,7 +1806,7 @@ Each layer stores a dense input × output weight list, and the forward pass and 
 
 ### 9. Faster mask search 🔶 Partly done (Step 37)
 
-*Partly done:* bound pruning skips neurons that can't win, and NumPy scores all candidate literals at once. The mask search is 1.7–3.2× faster, but it is still 23–85% of a step. Still open: running climbs only on each neuron's decided rows, batching a layer's climbs, caching across steps, and the sparser default init for many inputs. Original note:
+*Partly done:* bound pruning skips neurons that can't win, and NumPy scores all candidate literals at once. The mask search is 1.7–3.2× faster, but it is still 23–85% of a step. Tried in Step 38 and not faster in Python: climbs on each neuron's decided rows only (0.3–1.0×), and batching a layer's climbs (1.0–1.2×). Lazy kicks (Step 38, now the default) removed the kick cost with no measurable accuracy change. Still open: caching across steps, and the sparser default init for many inputs. Original note:
 
 The greedy mask search is 52–92% of a rewrite step. Ways to cut it: only score literals that disagree with some target row, keep popcounts between steps for neurons whose inputs didn't change, or score on a sample of rows (item 6). A sparser default init for many inputs (about 3 literals per neuron, density `3/n`) also keeps networks over 512 inputs from starting dead.
 

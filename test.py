@@ -1,5 +1,5 @@
 """
-test.py — Twenty-three investigations, each producing numbers to fold back into the README:
+test.py — Twenty-four investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -27,6 +27,7 @@ test.py — Twenty-three investigations, each producing numbers to fold back int
  21. Better search on MONK-2: diagnosis of where train() stops; tabu, annealing, mask rewrites.
  22. Rewrites at scale: cost per step, the backward pass under fan-out, larger tasks.
  23. Speed: sparse weight lists, a faster mask search; identical to Step 36, timed per part.
+ 24. Lazy kicks, row-restricted and batched climbs: speed, identity, and accuracy effects.
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -1809,12 +1810,12 @@ def _search_job(job):
     else:
         net = new(seed)
         if method == "tabu":
-            r = search.tabu_search(net, pd, max_steps=100000, seed=seed)
+            r = search.tabu_search(net, pd, kick_draw='shuffle', max_steps=100000, seed=seed)
         elif method == "anneal":
             r = search.anneal(net, pd, max_steps=400000, seed=seed,
                               c_start=8, c_end=100, cycles=1)
         else:
-            r = search.rewrite_search(net, pd, max_steps=30000, seed=seed,
+            r = search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=30000, seed=seed,
                                       kick=4, patience=100)
     r["train"] = 1 - compute_loss(net, train_data) / len(train_data)
     r["test"] = 1 - compute_loss(net, test_data) / len(test_data)
@@ -1947,7 +1948,7 @@ def _scale_cost_job(job):
     net = Circuit(n, _students(widths), seed=seed)
     p = {}
     t0 = time.perf_counter()
-    r = search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4,
+    r = search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=10 ** 9, seed=seed, kick=4,
                               patience=100, max_time=SCALE_SECS, profile=p)
     total = time.perf_counter() - t0
     t0 = time.perf_counter()
@@ -2013,7 +2014,7 @@ def _scale_acc_job(job):
     net = Circuit(n, _students(widths), seed=seed)
     t0 = time.perf_counter()
     if method == "rewrite":
-        r = search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4,
+        r = search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=10 ** 9, seed=seed, kick=4,
                                   patience=100, max_time=SCALE_CAP)
         steps = r["steps"]
     else:
@@ -2120,7 +2121,7 @@ def _density_job(job):
     pd = PackedData(tr)
     net = Circuit(n, _students([32, 16]), seed=seed, density=dens)
     p = {}
-    r = search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4,
+    r = search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=10 ** 9, seed=seed, kick=4,
                               patience=100, max_time=60, profile=p)
     return n, dens, seed, {"train": 1 - r["best"] / len(tr),
                            "test": 1 - compute_loss(net, PackedData(te)) / len(te),
@@ -2149,30 +2150,32 @@ def run_scale_density_section():
 # ─────────────────────────────────────────────────────────────────────────────
 
 SPEED_REF_COMMIT = "1bd72be"           # Step 36
-_SPEED_REF = None
+_SPEED_REFS = {}
 
 
-def _speed_reference():
-    """circuits.py and search.py as of SPEED_REF_COMMIT, imported as
-    circuits_ref / search_ref (search_ref uses circuits_ref)."""
-    global _SPEED_REF
-    if _SPEED_REF is None:
-        import importlib
-        import os
-        import subprocess
-        import sys
-        import tempfile
+def _speed_reference(commit=None):
+    """circuits.py and search.py as of `commit` (default SPEED_REF_COMMIT),
+    imported as circuits_ref / search_ref (search_ref uses circuits_ref)."""
+    import importlib
+    import os
+    import subprocess
+    import sys
+    import tempfile
+    commit = commit or SPEED_REF_COMMIT
+    if commit not in _SPEED_REFS:
         here = os.path.dirname(os.path.abspath(__file__))
-        d = tempfile.mkdtemp(prefix="boolnet_ref_")
-        show = lambda f: subprocess.run(["git", "-C", here, "show", f"{SPEED_REF_COMMIT}:{f}"],
+        d = tempfile.mkdtemp(prefix=f"boolnet_{commit}_")
+        show = lambda f: subprocess.run(["git", "-C", here, "show", f"{commit}:{f}"],
                                         check=True, capture_output=True, text=True).stdout
-        with open(os.path.join(d, "circuits_ref.py"), "w") as fh:
+        tag = commit.replace("-", "_")
+        cname, sname = f"circuits_{tag}", f"search_{tag}"
+        with open(os.path.join(d, cname + ".py"), "w") as fh:
             fh.write(show("circuits.py"))
-        with open(os.path.join(d, "search_ref.py"), "w") as fh:
-            fh.write(show("search.py").replace("from circuits import", "from circuits_ref import"))
+        with open(os.path.join(d, sname + ".py"), "w") as fh:
+            fh.write(show("search.py").replace("from circuits import", f"from {cname} import"))
         sys.path.insert(0, d)
-        _SPEED_REF = (importlib.import_module("circuits_ref"), importlib.import_module("search_ref"))
-    return _SPEED_REF
+        _SPEED_REFS[commit] = (importlib.import_module(cname), importlib.import_module(sname))
+    return _SPEED_REFS[commit]
 
 
 def _tmin(fn, reps):
@@ -2209,7 +2212,7 @@ def _speed_point(job):
     pd = PackedData(tr)
     dens = 3 / n if n >= 256 else DEFAULT_DENSITY        # Step 36 D: live start
     net = Circuit(n, _students(widths), seed=0, density=dens)
-    search.rewrite_search(net, pd, max_steps=30 if len(widths) > 4 else 100,
+    search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=30 if len(widths) > 4 else 100,
                           seed=0, kick=4, patience=100)
     ref = _ref_copy(net)
     out = {"b_old": _tmin(lambda: ref.neuron_sensitivities(pd), 5),
@@ -2235,7 +2238,7 @@ def _speed_point(job):
     t_old = time.perf_counter() - t
     p = {}
     t = time.perf_counter()
-    rn = search.rewrite_search(net, pd, max_steps=S, seed=1, kick=4, patience=100, profile=p)
+    rn = search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=S, seed=1, kick=4, patience=100, profile=p)
     t_new = time.perf_counter() - t
     out["same"] = (net.get_state() == ref.get_state() and rn["steps"] == ro["steps"]
                    and rn["best"] == ro["best"])
@@ -2274,7 +2277,7 @@ def _speed_identity_job(job):
     a = Circuit(n, spec, seed=seed)
     b = circuits_ref.Circuit(n, spec, seed=seed)
     ok = a.get_state() == b.get_state()
-    ra = search.rewrite_search(a, pd, max_steps=300, seed=seed, kick=4, patience=30)
+    ra = search.rewrite_search(a, pd, kick_draw='shuffle', max_steps=300, seed=seed, kick=4, patience=30)
     rb = search_ref.rewrite_search(b, pd, max_steps=300, seed=seed, kick=4, patience=30)
     ok &= a.get_state() == b.get_state() and (ra["steps"], ra["best"]) == (rb["steps"], rb["best"])
     ok &= a.neuron_sensitivities(pd)[0] == b.neuron_sensitivities(pd)[0]
@@ -2329,6 +2332,219 @@ def run_speed_section():
     print()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 24. Three more speedups: lazy kicks, row-restricted climbs, batched climbs
+# ─────────────────────────────────────────────────────────────────────────────
+
+STEP37_COMMIT = "aaab871"
+LAZY_SEEDS_MONK = range(40)
+LAZY_SEEDS_SCALE = range(10)
+LAZY_CAP = 120
+
+
+def _lazy_identity_job(job):
+    """Step 37 code vs the new code with kick_draw='shuffle' in each
+    mask_mode: same seed, same run."""
+    import search
+    c37, s37 = _speed_reference(STEP37_COMMIT)
+    name, seed = job
+    if name == "monk2":
+        n, spec, pd = 17, stage_chain_spec(1, 3, 4, neck=4), PackedData(load_monks(2)[0])
+    elif name == "teacher":
+        _, tr, _ = _scale_data("teacher", 64, 8000, 10, seed)
+        n, spec, pd = 64, [('and', 32, False), ('or', 16, False), ('and', 8, False)], PackedData(tr)
+    else:
+        _, tr, _ = _scale_data("mux", 4, 2000, 10, seed)
+        n, spec, pd = 20, [('and', 32, False), ('and', 16, False)], PackedData(tr)
+    ref = c37.Circuit(n, spec, seed=seed)
+    r0 = s37.rewrite_search(ref, pd, max_steps=200, seed=seed, kick=4, patience=30)
+    want = (ref.get_state(), r0["steps"], r0["best"])
+    ok = {}
+    for mode in ("plain", "rows", "batch"):
+        net = Circuit(n, spec, seed=seed)
+        r = search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=200, seed=seed, kick=4, patience=30,
+                                  mask_mode=mode)
+        ok[mode] = (net.get_state(), r["steps"], r["best"]) == want
+    return name, seed, ok
+
+
+def _lazy_speed_point(job):
+    import random as _random
+    import search
+    axis, value = job
+    n, rows, widths = 64, 2000, [32, 16]
+    if axis == "rows":
+        rows = value
+    elif axis == "width":
+        widths = [value, max(1, value // 2)]
+    elif axis == "depth":
+        widths = [32] * (value - 1) + [16]
+    else:
+        n = value
+    _, tr, _ = _scale_data("teacher", n, rows, 10, 0)
+    pd = PackedData(tr)
+    dens = 3 / n if n >= 256 else DEFAULT_DENSITY
+    net = Circuit(n, _students(widths), seed=0, density=dens)
+    search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=30 if len(widths) > 4 else 100,
+                          seed=0, kick=4, patience=100)
+    st = net.get_state()
+    loss = search.errors_mask(net, pd).bit_count()
+    cache = search.rewrite_cache(net, pd)
+    out = {}
+    for mode in ("plain", "rows", "batch"):
+        def f():
+            cache[4].clear()
+            search.best_rewrite_step(net, pd, loss, cache, None, mode)
+        out[mode] = _tmin(f, 3)
+    wids = list(net.all_weight_ids())
+    for draw in ("shuffle", "lazy"):
+        rng = _random.Random(0)
+
+        def g():
+            net.set_state(st)
+            search._kick(net, rng, wids, 4, draw)
+        out[draw] = _tmin(g, 5)
+    for draw in ("shuffle", "lazy"):
+        net.set_state(st)
+        p = {}
+        t = time.perf_counter()
+        r = search.rewrite_search(net, pd, max_steps=100, seed=1, kick=4, patience=100,
+                                  kick_draw=draw, profile=p)
+        out["step_" + draw] = (time.perf_counter() - t) / r["steps"]
+        out["kickshare_" + draw] = p.get("kick_s", 0) / (time.perf_counter() - t)
+    return axis, value, out
+
+
+def _lazy_monk_job(job):
+    import search
+    shape_i, draw, seed = job
+    name, make = SEARCH_SHAPES[shape_i]
+    train_data, test_data = load_monks(2)
+    pd = PackedData(train_data)
+    net = Circuit(17, make(), seed=seed)
+    r = search.rewrite_search(net, pd, max_steps=30000, seed=seed, kick=4, patience=100,
+                              kick_draw=draw)
+    return shape_i, draw, seed, {
+        "fit": r["fit"], "steps": r["steps"], "time_s": r["time_s"],
+        "train": 1 - compute_loss(net, train_data) / len(train_data),
+        "test": 1 - compute_loss(net, test_data) / len(test_data)}
+
+
+def _lazy_scale_job(job):
+    import search
+    i, draw, seed = job
+    name, kind, size, n_train, n_test, widths = SCALE_TASKS[i]
+    n, tr, te = _scale_data(kind, size, n_train, n_test, seed)
+    pd = PackedData(tr)
+    net = Circuit(n, _students(widths), seed=seed)
+    r = search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4, patience=100,
+                              max_time=LAZY_CAP, kick_draw=draw)
+    err = search.errors_mask(net, pd).bit_count()
+    return i, draw, seed, {"fit": err == 0, "train": 1 - err / len(tr), "steps": r["steps"],
+                           "test": 1 - compute_loss(net, PackedData(te)) / len(te)}
+
+
+def _two_prop(a, n_a, b, n_b):
+    """Difference of two proportions and its standard error."""
+    pa, pb = a / n_a, b / n_b
+    return pb - pa, math.sqrt(pa * (1 - pa) / n_a + pb * (1 - pb) / n_b)
+
+
+def run_lazy_section():
+    print("=" * 78)
+    print("24. THREE MORE SPEEDUPS: LAZY KICKS, ROW-RESTRICTED AND BATCHED CLIMBS")
+    print("=" * 78)
+
+    print(f"\n  A. Identity with Step 37 ({STEP37_COMMIT}, from git): kick_draw='shuffle',")
+    print("     each mask_mode, 200 rewrite steps from the same seed")
+    jobs = [(nm, s) for nm in ("monk2", "teacher", "20-mux") for s in range(4)]
+    res = _parallel_map(_lazy_identity_job, jobs, processes=6, label="runs")
+    for mode in ("plain", "rows", "batch"):
+        print(f"    mask_mode={mode:5s}: identical in {sum(r[2][mode] for r in res)}/{len(res)} runs")
+
+    print("\n  B. Speed at the Step 36 cost points (one at a time). Mask search: one step's")
+    print("     choice from the same cache. Kick: one kick of 4 flips. Step: 100 rewrite")
+    print("     steps from the same state, per step (lazy kicks: a different trajectory).")
+    axes = [("rows", [500, 2000, 8000, 32000]), ("width", [8, 32, 128]),
+            ("depth", [2, 6]), ("inputs", [128, 512])]
+    jobs = [(a, v) for a, vs in axes for v in vs]
+    res = _parallel_map(_lazy_speed_point, jobs, processes=1, label="points")
+    print(f"    {'axis':7s} {'value':>6s} {'mask ms: plain':>15s} {'rows':>12s} {'batch':>12s}"
+          f" {'kick ms: shuffle':>17s} {'lazy':>12s} {'step ms: shuffle':>17s} {'lazy':>12s}"
+          f" {'kick share':>11s}")
+    for a, v, r in res:
+        print(f"    {a:7s} {v:6d} {1e3 * r['plain']:15.2f}"
+              f" {1e3 * r['rows']:6.2f} {r['plain'] / r['rows']:4.1f}×"
+              f" {1e3 * r['batch']:6.2f} {r['plain'] / r['batch']:4.1f}×"
+              f" {1e3 * r['shuffle']:17.2f} {1e3 * r['lazy']:6.3f} {r['shuffle'] / r['lazy']:4.0f}×"
+              f" {1e3 * r['step_shuffle']:17.2f} {1e3 * r['step_lazy']:6.2f}"
+              f" {r['step_shuffle'] / r['step_lazy']:4.1f}×"
+              f" {100 * r['kickshare_shuffle']:4.0f}%→{100 * r['kickshare_lazy']:2.0f}%")
+
+    print(f"\n  C. Do lazy kicks change accuracy? MONK-2, Step 35 shapes and settings")
+    print(f"     (30k rewrite steps, kick 4, patience 100), {len(LAZY_SEEDS_MONK)} seeds per shape:")
+    print("     equal step budgets, so only the kicks' random draws differ.")
+    jobs = [(i, d, s) for i in range(len(SEARCH_SHAPES)) for d in ("shuffle", "lazy")
+            for s in LAZY_SEEDS_MONK]
+    res = _parallel_map(_lazy_monk_job, jobs, label="runs")
+    by = {}
+    for i, d, s, r in res:
+        by.setdefault((i, d), []).append(r)
+    print(f"    {'shape':28s} {'fits: shuffle':>13s} {'lazy':>6s} {'test: shuffle':>16s} {'lazy':>13s}"
+          f" {'s/run: shuffle':>15s} {'lazy':>6s}")
+    tot = {"shuffle": [0, 0], "lazy": [0, 0]}
+    tests = {"shuffle": [], "lazy": []}
+    for i, (name, _) in enumerate(SEARCH_SHAPES):
+        a, b = by[(i, "shuffle")], by[(i, "lazy")]
+        ta, sa = _mean_se([r["test"] for r in a])
+        tb, sb = _mean_se([r["test"] for r in b])
+        for d, rs in (("shuffle", a), ("lazy", b)):
+            tot[d][0] += sum(r["fit"] for r in rs)
+            tot[d][1] += len(rs)
+            tests[d] += [r["test"] for r in rs]
+        print(f"    {name:28s} {sum(r['fit'] for r in a):7d}/{len(a)} {sum(r['fit'] for r in b):3d}/{len(b)}"
+              f" {100 * ta:9.1f} ± {100 * sa:3.1f} {100 * tb:6.1f} ± {100 * sb:3.1f}"
+              f" {sum(r['time_s'] for r in a) / len(a):15.1f} {sum(r['time_s'] for r in b) / len(b):6.1f}")
+    dfit, sefit = _two_prop(tot["shuffle"][0], tot["shuffle"][1], tot["lazy"][0], tot["lazy"][1])
+    ta, sa = _mean_se(tests["shuffle"])
+    tb, sb = _mean_se(tests["lazy"])
+    print(f"    all shapes: fits {tot['shuffle'][0]}/{tot['shuffle'][1]} vs {tot['lazy'][0]}/{tot['lazy'][1]}"
+          f" (lazy − shuffle = {100 * dfit:+.1f} ± {100 * sefit:.1f} points);"
+          f" test {100 * ta:.1f} vs {100 * tb:.1f} ({100 * (tb - ta):+.1f} ± {100 * math.hypot(sa, sb):.1f})")
+
+    print(f"\n  D. The Step 36 tasks at equal wall time ({LAZY_CAP} s cap), {len(LAZY_SEEDS_SCALE)} seeds")
+    jobs = [(i, d, s) for i in range(len(SCALE_TASKS)) for d in ("shuffle", "lazy")
+            for s in LAZY_SEEDS_SCALE]
+    jobs.sort(key=lambda j: SCALE_TASKS[j[0]][3], reverse=True)
+    res = _parallel_map(_lazy_scale_job, jobs, label="runs")
+    by = {}
+    for i, d, s, r in res:
+        by.setdefault((i, d), []).append(r)
+    print(f"    {'task':24s} {'rows':>6s} {'student':>9s} {'fits: shuffle':>13s} {'lazy':>6s}"
+          f" {'test: shuffle':>16s} {'lazy':>13s} {'steps: shuffle':>15s} {'lazy':>8s}")
+    tot = {"shuffle": [0, 0], "lazy": [0, 0]}
+    diffs = []
+    for i, (name, kind, size, n_train, n_test, widths) in enumerate(SCALE_TASKS):
+        a, b = by[(i, "shuffle")], by[(i, "lazy")]
+        ta, sa = _mean_se([r["test"] for r in a])
+        tb, sb = _mean_se([r["test"] for r in b])
+        diffs.append((tb - ta, math.hypot(sa, sb)))
+        for d, rs in (("shuffle", a), ("lazy", b)):
+            tot[d][0] += sum(r["fit"] for r in rs)
+            tot[d][1] += len(rs)
+        ms = lambda rs: sorted(r["steps"] for r in rs)[len(rs) // 2]
+        print(f"    {name:24s} {n_train:6d} {str(widths):>9s} {sum(r['fit'] for r in a):7d}/{len(a)}"
+              f" {sum(r['fit'] for r in b):3d}/{len(b)}"
+              f" {100 * ta:9.1f} ± {100 * sa:3.1f} {100 * tb:6.1f} ± {100 * sb:3.1f}"
+              f" {ms(a):15d} {ms(b):8d}")
+    dfit, sefit = _two_prop(tot["shuffle"][0], tot["shuffle"][1], tot["lazy"][0], tot["lazy"][1])
+    print(f"    all tasks: fits {tot['shuffle'][0]}/{tot['shuffle'][1]} vs {tot['lazy'][0]}/{tot['lazy'][1]}"
+          f" (lazy − shuffle = {100 * dfit:+.1f} ± {100 * sefit:.1f} points); tasks where test differs")
+    print(f"    by more than 2 standard errors: {sum(abs(d) > 2 * se for d, se in diffs if se > 0)}"
+          f" of {len(diffs)}. steps: median per run (fits stop early).")
+    print()
+
+
 if __name__ == "__main__":
     run_convergence_section()
     run_complexity_section()
@@ -2353,3 +2569,4 @@ if __name__ == "__main__":
     run_search_section()
     run_scale_section()
     run_speed_section()
+    run_lazy_section()

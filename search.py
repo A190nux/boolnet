@@ -165,13 +165,14 @@ def diagnose(net, pd, walks=10, walk_len=200, seed=0):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def tabu_search(net, pd, max_steps=20000, seed=0, tenure=(5, 15),
-                patience=2000, kick=8):
+                patience=2000, kick=8, kick_draw='lazy'):
     """Each step flips the best non-tabu safe weight — the one giving the
     lowest error count, ties broken at random — even if that is worse than
     now. A flipped weight stays tabu for a random tenure. Aspiration: a tabu
     flip is allowed if it beats the best loss so far. After `patience` steps
     without a new best, restart from the best state with `kick` random safe
-    flips."""
+    flips. kick_draw: as in rewrite_search ('lazy' by default since Step
+    38)."""
     rng = random.Random(seed)
     r = Result()
     wids = list(net.all_weight_ids())
@@ -211,7 +212,7 @@ def tabu_search(net, pd, max_steps=20000, seed=0, tenure=(5, 15),
             since += 1
             if since >= patience:
                 net.set_state(best_state)
-                _kick(net, rng, wids, kick)
+                _kick(net, rng, wids, kick, kick_draw)
                 err = errors_mask(net, pd)
                 loss = err.bit_count()
                 tabu_until.clear()
@@ -221,10 +222,29 @@ def tabu_search(net, pd, max_steps=20000, seed=0, tenure=(5, 15),
     return r.as_dict()
 
 
-def _kick(net, rng, wids, n):
-    for w in rng.sample(wids, len(wids)):
-        if n == 0:
-            break
+def _kick(net, rng, wids, n, draw='lazy'):
+    """Flip n safe weights, the first n safe ones of a uniformly random
+    order of all weights. draw='shuffle' (the original) shuffles the whole
+    list — one random draw per weight; draw='lazy' (README Step 38) draws
+    distinct weights one at a time until n safe ones are found. Both pick
+    from the same distribution; for a given seed they pick different
+    weights."""
+    if draw == 'shuffle':
+        for w in rng.sample(wids, len(wids)):
+            if n == 0:
+                break
+            if net.is_safe_flip(w):
+                net.flip_weight(w)
+                n -= 1
+        return
+    N = len(wids)
+    seen = set()
+    while n > 0 and len(seen) < N:
+        i = rng.randrange(N)
+        if i in seen:
+            continue
+        seen.add(i)
+        w = wids[i]
         if net.is_safe_flip(w):
             net.flip_weight(w)
             n -= 1
@@ -391,11 +411,77 @@ def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs, arr=None):
     return max(a, b, key=lambda t: t[1])
 
 
-def best_rewrite(net, pd, k, j, cache=None):
+_FORBID = {}
+
+
+def _forbid_map(width):
+    """{literal: its complement} for a layer with `width` literals."""
+    f = _FORBID.get(width)
+    if f is None:
+        m = width // 2
+        f = _FORBID[width] = {i: (i + m if i < m else i - m) for i in range(2 * m)}
+    return f
+
+
+# Row restriction (README Step 38): a neuron's climb only ever counts rows
+# where it decides the output, so it can run on those rows alone. Used when
+# they are at most this share of all rows (and NumPy is in use).
+ROWS_MAX_SHARE = 0.5
+
+
+class _LazyLits:
+    """Literals of a row-restricted climb, as Python ints, made on demand
+    (the climb only needs the few in its mask)."""
+    __slots__ = ('packed', 'cache')
+
+    def __init__(self, packed):
+        self.packed, self.cache = packed, {}
+
+    def __len__(self):
+        return self.packed.shape[0]
+
+    def __getitem__(self, i):
+        v = self.cache.get(i)
+        if v is None:
+            v = self.cache[i] = int.from_bytes(self.packed[i].tobytes(), 'little')
+        return v
+
+
+def _unpack_int(x, nbytes):
+    return _np.unpackbits(_np.frombuffer(x.to_bytes(nbytes, 'little'), dtype=_np.uint8),
+                          bitorder='little')
+
+
+def _restrict(cache, k, arr, sens, ints):
+    """The layer's literals and the given row masks restricted to the rows
+    of `sens`, renumbered 0..S-1 in row order."""
+    nbytes = arr.shape[1] * 8
+    bits = cache[4].get(('bits', k))
+    if bits is None:
+        bits = cache[4][('bits', k)] = _np.unpackbits(arr.view(_np.uint8), axis=1,
+                                                       bitorder='little')
+    idx = _np.flatnonzero(_unpack_int(sens, nbytes))
+    S = len(idx)
+    nw = (S + 63) // 64
+    sub = bits[:, idx]
+    packed = _np.packbits(sub, axis=1, bitorder='little')
+    if packed.shape[1] < nw * 8:
+        packed = _np.pad(packed, ((0, 0), (0, nw * 8 - packed.shape[1])))
+    arr_r = _np.ascontiguousarray(packed).view(_np.uint64)
+    out = []
+    for x in ints:
+        b = _np.packbits(_unpack_int(x, nbytes)[idx], bitorder='little')
+        out.append(int.from_bytes(b.tobytes(), 'little'))
+    return _LazyLits(packed), arr_r, out, (1 << S) - 1
+
+
+def best_rewrite(net, pd, k, j, cache=None, rows=False):
     """(new loss, mask) for the best greedy rewrite of one neuron's mask
     (k = 'out': the output OR's selection out_w), or None if the neuron has
     no say on any row. `cache` = (sens, aug_inputs, outputs, output mask,
-    arrays) from rewrite_cache(); computed here if not given."""
+    arrays) from rewrite_cache(); computed here if not given. rows=True
+    runs the climb on the neuron's decided rows only (Step 38; same
+    result)."""
     if cache is None:
         cache = rewrite_cache(net, pd)
     sens_all, aug, outs, base = cache[:4]
@@ -414,15 +500,19 @@ def best_rewrite(net, pd, k, j, cache=None):
         lits = aug[k]
         layer = net.layers[k]
         is_and = layer.kind == 'and'
-        current = {i for i in range(layer.input_width) if layer.W[i][j]}
-        m = layer.input_width // 2
-        forbid = {i: (i + m if i < m else i - m) for i in range(2 * m)}
+        current = set(layer.reqs()[j])
+        forbid = _forbid_map(layer.input_width)
     # On sensitive rows the neuron should flip where the output is wrong.
     want = (cur_val ^ wrong) & full
     req1 = sens & want
     req0 = sens & ~want & full
     arr = _literal_array(cache, k, lits, pd.n_rows)
-    mask, s = _best_mask(lits, req1, req0, full, is_and, current, forbid, arr)
+    if (rows and arr is not None and k != 'out'
+            and sens.bit_count() <= ROWS_MAX_SHARE * pd.n_rows):
+        lits_r, arr_r, (req1_r, req0_r), full_r = _restrict(cache, k, arr, sens, (req1, req0))
+        mask, s = _best_mask(lits_r, req1_r, req0_r, full_r, is_and, current, forbid, arr_r)
+    else:
+        mask, s = _best_mask(lits, req1, req0, full, is_and, current, forbid, arr)
     new_loss = (wrong & ~sens).bit_count() + sens.bit_count() - s
     return new_loss, mask
 
@@ -458,14 +548,21 @@ def _literal_array(cache, k, lits, n_rows):
     return arr
 
 
-def best_rewrite_step(net, pd, loss, cache, profile=None):
+def best_rewrite_step(net, pd, loss, cache, profile=None, mode='plain'):
     """The best improving rewrite over all neurons: (new loss, k, j, mask)
     with the lowest new loss, ties to the first neuron in _neurons order —
     or None if no rewrite lowers the loss. A neuron's rewrite can't end
     below its lower bound |wrong rows where it has no say| (it can at best
     get every row it decides right), so neurons are searched in order of
     that bound and skipped once it can't beat the best found (README Step
-    37). Same answer as searching every neuron."""
+    37). Same answer as searching every neuron.
+
+    mode (README Step 38): 'plain' climbs neuron by neuron; 'rows' climbs
+    each on its decided rows only; 'batch' climbs all of a layer's
+    candidate neurons together in one array pass per climb step (no
+    bound-ordered early stop, only the lb < loss filter). Same answer."""
+    if mode == 'batch' and _np is not None and USE_NUMPY:
+        return _best_rewrite_step_batch(net, pd, loss, cache, profile)
     sens_all, _, _, base = cache[:4]
     wrong = base ^ pd.y_mask
     order = []
@@ -488,7 +585,7 @@ def best_rewrite_step(net, pd, loss, cache, profile=None):
             if lb > best[0]:
                 break
             continue
-        res = best_rewrite(net, pd, k, j, cache)
+        res = best_rewrite(net, pd, k, j, cache, rows=(mode == 'rows'))
         if profile is not None:
             profile['searched'] = profile.get('searched', 0) + 1
         if res is None:
@@ -543,7 +640,8 @@ def _apply_mask(net, k, j, mask):
 
 
 def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
-                   max_time=None, profile=None):
+                   max_time=None, profile=None, kick_draw='lazy',
+                   mask_mode='plain'):
     """Each step computes the best greedy mask rewrite of every neuron and
     applies the best one if it lowers the loss. When none does, flip `kick`
     random safe weights and continue; after `patience` kicks without a new
@@ -555,7 +653,13 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
     ('masks_s') and everything else, the number of sensitive neurons
     ('scored'), how many of them had their mask searched ('searched'; the
     rest were ruled out by their bound, Step 37), the time in kicks and
-    restarts ('kick_s'), and the backward pass's signal and stem counts."""
+    restarts ('kick_s'), and the backward pass's signal and stem counts.
+
+    kick_draw: 'lazy' (default since Step 38: draws only the weights a kick
+    uses) or 'shuffle' (Steps 35-37: shuffles all weights per kick; same
+    distribution, but seed-exact reproduction of those steps needs it).
+    mask_mode: 'plain', 'rows' or 'batch' (Step 38) — how each neuron's
+    greedy climb is computed; all three give the same rewrites."""
     rng = random.Random(seed)
     clock = time.perf_counter
     t_start = clock()
@@ -573,7 +677,7 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
         t0 = clock()
         cache = rewrite_cache(net, pd, profile)
         t1 = clock()
-        cand = best_rewrite_step(net, pd, loss, cache, profile)
+        cand = best_rewrite_step(net, pd, loss, cache, profile, mask_mode)
         if profile is not None:
             profile['sens_s'] = profile.get('sens_s', 0) + t1 - t0
             profile['masks_s'] = profile.get('masks_s', 0) + clock() - t1
@@ -590,7 +694,7 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
             if since >= patience:
                 net.set_state(best_state)
                 since = 0
-            _kick(net, rng, wids, kick)
+            _kick(net, rng, wids, kick, kick_draw)
             if profile is not None:
                 profile['kick_s'] = profile.get('kick_s', 0) + clock() - t2
             loss = errors_mask(net, pd).bit_count()
@@ -622,3 +726,149 @@ def restarted_train(make_net, pd, restarts, seed=0, **kw):
         if loss == 0:
             break
     return best_net, r.as_dict()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Batched climbs (README Step 38)
+# ─────────────────────────────────────────────────────────────────────────────
+
+BATCH_MAX_WORDS = 1 << 22        # cap on one (climbs × literals × words) array
+
+
+def _best_masks_batch(lits, arr, jobs, full, is_and, forbid_pairs):
+    """[(mask, score)] for jobs = [(req1, req0, start mask)]: each is the
+    climb _best_mask runs from that start, run for all jobs in lockstep so
+    every climb step scores all candidate literals of all live climbs in one
+    array pass. Same results as running _best_mask's climbs one by one."""
+    nbytes = arr.shape[1] * 8
+    L, W = arr.shape
+    state = []
+    for req1, req0, start in jobs:
+        req0 = req0 & full
+        mask = set(start)
+        if is_and:
+            v = full
+            for i in mask:
+                v &= lits[i]
+        else:
+            v = 0
+            for i in mask:
+                v |= lits[i]
+        s = (req1 & v).bit_count() + (req0 & ~v).bit_count()
+        state.append([req1, req0, mask, v, s, False])
+    chunk = max(1, BATCH_MAX_WORDS // max(1, L * W))
+    while True:
+        live = [st for st in state if not st[5]]
+        if not live:
+            break
+        G = []
+        for c0 in range(0, len(live), chunk):
+            part = live[c0:c0 + chunk]
+            if is_and:
+                xs = [st[1] & st[3] for st in part]              # req0 & v
+                ys = [st[0] & st[3] for st in part]              # req1 & v
+            else:
+                xs = [st[0] & ~st[3] & full for st in part]      # req1 & ~v
+                ys = [st[1] & ~st[3] for st in part]             # req0 & ~v
+            X = _np.frombuffer(b''.join(x.to_bytes(nbytes, 'little') for x in xs),
+                               dtype=_np.uint64).reshape(len(part), 1, W)
+            Y = _np.frombuffer(b''.join(y.to_bytes(nbytes, 'little') for y in ys),
+                               dtype=_np.uint64).reshape(len(part), 1, W)
+            cx = _np.bitwise_count(arr[None, :, :] & X).sum(axis=2, dtype=_np.int64)
+            cy = _np.bitwise_count(arr[None, :, :] & Y).sum(axis=2, dtype=_np.int64)
+            if is_and:
+                base = _np.array([x.bit_count() - y.bit_count() for x, y in zip(xs, ys)],
+                                 dtype=_np.int64)
+                G.append(base[:, None] - cx + cy)
+            else:
+                G.append(cx - cy)
+        G = _np.concatenate(G, axis=0)
+        for t, st in enumerate(live):
+            req1, req0, mask, v, s, _ = st
+            g = G[t]
+            order = sorted(mask)
+            without = {}
+            if order:
+                pre = [full if is_and else 0]
+                for i in order:
+                    pre.append((pre[-1] & lits[i]) if is_and else (pre[-1] | lits[i]))
+                suf = full if is_and else 0
+                for q in range(len(order) - 1, -1, -1):
+                    without[order[q]] = (pre[q] & suf) if is_and else (pre[q] | suf)
+                    suf = (suf & lits[order[q]]) if is_and else (suf | lits[order[q]])
+            for i in mask:
+                w = without[i]
+                g[i] = ((req1 & w).bit_count() + (req0 & ~w).bit_count()) - s
+            for p in mask:
+                i = forbid_pairs.get(p)
+                if i is not None and i not in mask:
+                    g[i] = 0
+            i = int(_np.argmax(g))
+            if g[i] <= 0:
+                st[5] = True
+                continue
+            gain = int(g[i])
+            if i in mask:
+                mask.discard(i)
+                st[3] = without[i]
+            else:
+                mask.add(i)
+                st[3] = (v & lits[i]) if is_and else (v | lits[i])
+            st[4] = s + gain
+    return [(st[2], st[4]) for st in state]
+
+
+def _best_rewrite_step_batch(net, pd, loss, cache, profile):
+    sens_all, aug, outs, base = cache[:4]
+    full = pd.full
+    wrong = base ^ pd.y_mask
+    results = {}                                    # idx -> new loss, k, j, mask
+    neurons = _neurons(net)
+    by_layer = {}
+    for idx, (k, j) in enumerate(neurons):
+        if k == 'out':
+            continue
+        sens = sens_all[k][j]
+        if not sens:
+            continue
+        if profile is not None:
+            profile['scored'] = profile.get('scored', 0) + 1
+        if (wrong & ~sens).bit_count() < loss:
+            by_layer.setdefault(k, []).append((idx, j))
+    for k, items in by_layer.items():
+        lits = aug[k]
+        layer = net.layers[k]
+        is_and = layer.kind == 'and'
+        forbid = _forbid_map(layer.input_width)
+        arr = _literal_array(cache, k, lits, pd.n_rows)
+        jobs, meta = [], []
+        for idx, j in items:
+            sens = sens_all[k][j]
+            want = (outs[k][j] ^ wrong) & full
+            req1, req0 = sens & want, sens & ~want & full
+            cur = set(layer.reqs()[j])
+            jobs += [(req1, req0, set()), (req1, req0, cur)]
+            meta.append((idx, j, sens))
+        if arr is None:                             # too small: plain climbs
+            res = []
+            for (r1, r0, _), (_, _, cur) in zip(jobs[0::2], jobs[1::2]):
+                res.append(_best_mask(lits, r1, r0, full, is_and, cur, forbid, None))
+        else:
+            out = _best_masks_batch(lits, arr, jobs, full, is_and, forbid)
+            res = [max(a, b, key=lambda t: t[1]) for a, b in zip(out[0::2], out[1::2])]
+        if profile is not None:
+            profile['searched'] = profile.get('searched', 0) + len(items)
+        for (idx, j, sens), (mask, sc) in zip(meta, res):
+            nl = (wrong & ~sens).bit_count() + sens.bit_count() - sc
+            results[idx] = (nl, k, j, mask)
+    res = best_rewrite(net, pd, 'out', None, cache)         # the output OR
+    if profile is not None:
+        profile['scored'] = profile.get('scored', 0) + 1
+        profile['searched'] = profile.get('searched', 0) + 1
+    results[len(neurons) - 1] = (res[0], 'out', None, res[1])
+    best = None
+    for idx in sorted(results):
+        nl, k, j, mask = results[idx]
+        if nl < loss and (best is None or nl < best[0]):
+            best = (nl, k, j, mask)
+    return best
