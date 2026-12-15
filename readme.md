@@ -1072,6 +1072,99 @@ What this shows:
 
 **Which values of k are worth testing.** A "reconverges within k layers" architecture would have to *impose* the bottlenecks, because trained networks don't develop them. Dynamically, k = 2 (reconvergence two layers after the stem) already covers about 80% of traced rows, and k = 3 about 95%. Those are the two settings worth trying. The open question is the one Step 28 raised: whether a k = 2 or k = 3 bottleneck keeps the shared‑feature accuracy that trees lose.
 
+
+### Step 30 — Stage chains with raw‑input skips, and masked OR layers
+
+Two architecture ideas aimed at bounding Step 29's reconvergence by design. Both are in a new module, `circuits.py`. Its `Circuit` class allows AND layers, masked OR layers, and layers that also read the raw inputs, and it plugs into `train()` unchanged. Its exact backward pass is Step 27's stem analysis, generalized to OR gates: an OR neuron's local derivative is 1 iff all its other selected inputs are 0. Tests check it against brute force on random mixed circuits, and check that an all‑AND `Circuit` is identical to `BooleanNetwork`. Every operation is still Boolean.
+
+1. **Stage chains (`stage_chain_spec(k, stages, w)`).** Each stage is `k` AND layers of width `w`, closed by a width‑1 masked OR (the stage's bit). The next stage reads that bit plus the raw inputs. Each stage's OR post‑dominates every trained neuron in the stage, so no stem's trace can travel more than `k + 1` layers. A test checks this.
+2. **Masked OR layers.** OR neurons learn masks over the previous layer and its complements, just as AND neurons do. Reading both `x` and `¬x` is forbidden, because such a neuron is always 1.
+
+**A theorem before the experiment: an interior OR layer is an AND layer.** By De Morgan, `OR_{i∈S} aᵢ = ¬AND_{i∈S} ¬aᵢ`, and every layer already reads both polarities of the one before it. So an OR neuron with mask `S` computes the same function as an AND neuron with the complementary mask, with the next layer reading its other polarity. This is a one‑to‑one map on weights that preserves the function, every derivative, contradictions and the initial distribution. A test checks the function and the derivatives on random networks. Masked OR layers therefore add nothing anywhere except as the last hidden layer, where no later layer can absorb the polarity swap. The hypothesis that OR layers carry changes further because AND outputs are mostly 0 can't hold for the same reason: the AND twin carries exactly the same changes.
+
+**Results** (`test.py` section 16). The cases and seeds are Step 26's, with one `train()` run each. Each chain's stage count, and each OR network's width, is chosen to match the shared network's weight count. Every OR variant also gets an all‑AND twin of the same shape. *Max d* is the largest post‑dominator distance of any stem seen during training. Δ is the paired test difference from shared.
+
+```
+                         train acc. (fit/20) or test Δ                                              max d   stems
+                         Parity n=3   Parity n=4   Parity n=4 3L   MONK-1        MONK-2       MONK-3      MONK-2 3L
+shared                   95.6 (16)    89.7 (4)     76.6 (6)        92.5          70.9         96.7        73.4       2-3     4-24%
+tree (Step 28)           81.9  (6)    63.7 (0)     61.3 (0)        −3.1 ± 1.4    −1.8 ± 1.4   −1.8 ± 1.1  −3.8 ± 1.4  —      0%
+chain k=1 w=2            71.9  (1)    63.1 (0)     59.4 (0)       −14.2 ± 1.9    −4.4 ± 1.1   +0.1 ± 0.2  −6.8 ± 1.1  2      0-2%
+chain k=1 w=4            99.4 (19)    87.5 (4)     87.5 (4)        −1.9 ± 2.3    −1.3 ± 1.4   −0.1 ± 0.4  −4.5 ± 1.4  2      0-4%
+chain k=2 w=4            92.5 (13)    83.1 (4)     83.1 (4)        −3.2 ± 2.3    −1.6 ± 1.4   +0.2 ± 0.4  −4.0 ± 1.6  3      6-10%
+chain k=3 w=4            88.1 (13)    69.1 (2)     69.1 (2)        −4.2 ± 2.6    −0.6 ± 1.7   −1.3 ± 1.3  −3.0 ± 1.6  4      9-15%
+OR k=1 (A O A)           90.6 (15)    67.2 (0)     78.4 (5)        −2.3 ± 2.1    +0.6 ± 1.9   −0.7 ± 0.4  −1.9 ± 1.6  3     16-30%
+  AND twin (A A A)       88.1 (13)    69.1 (0)     76.6 (6)        −0.2 ± 2.2    +1.5 ± 1.7   +0.1 ± 0.4  −1.0 ± 1.9  3     14-24%
+OR k=2 (A A O A)         86.2 (11)    63.4 (0)     63.4 (0)        −5.6 ± 1.9    +2.3 ± 1.5   −1.0 ± 1.0  −0.2 ± 1.2  4     18-29%
+OR mix (A O A A)         80.0  (6)    68.1 (0)     68.1 (0)        −2.1 ± 1.9    −0.4 ± 1.3   −0.4 ± 0.4  −2.9 ± 1.3  4     19-30%
+  AND twin (A A A A)     81.9  (7)    67.8 (0)     67.8 (0)        −1.4 ± 2.2    +1.1 ± 1.4   −0.4 ± 0.2  −1.3 ± 1.5  4     19-28%
+OR last (A O)            71.9  (6)    55.6 (0)     57.5 (0)       −27.4 ± 4.7   −14.2 ± 4.3  −21.5 ± 4.4 −16.7 ± 4.3  2     15-40%
+  AND twin (A A)         95.6 (17)    89.7 (4)     86.2 (9)        +1.9 ± 1.6    +2.3 ± 1.4   +0.1 ± 0.4  −0.2 ± 1.7  2      8-23%
+```
+
+The full table, with shapes, weight counts and the chain k=2/k=3 w=2 rows, is in section 16's output. The w=2 chains are as weak as chain k=1 w=2, or weaker.
+
+What this shows:
+
+- **Interior OR layers behave like their AND twins, as the theorem says.** Accuracy is within noise across the board. The largest gap, on MONK‑1 with OR k=2, is about 2 standard errors, out of about 30 comparisons. Stem rates and mean trace distance match within about 0.1 layer. OR layers don't lengthen traces.
+- **An OR as the last hidden layer is harmful.** It feeds the output OR, and an OR of ORs is a single OR, so the network collapses to a flat OR of terms and clauses. It loses 14–27 test points on MONK's and fails parity, while its AND twin is as good as the shared network.
+- **Stage chains do bound the traces, and the bound holds.** No stem's post‑dominator is ever more than k + 1 layers away (max d = 2, 3, 4), and stems are rare: 0–15% of hidden signals, against 4–24% for shared networks.
+- **Stage chains have to be wide enough.** With width 4 they roughly match the shared network:
+  - **Parity:** the 2‑stage chain k=1 w=4 is the best network on 3‑bit parity (19/20 fits). On the 3‑layer budget for 4‑bit parity it reaches 87.5% train against 76.6% for shared.
+  - **MONK‑1, MONK‑3 and MONK‑2 (2‑layer):** within noise of shared.
+  - **MONK‑2 at the 3‑layer budget:** 3–4.5 points behind.
+
+  With width 2, the decision‑list form that represents parity exactly, the search fails: 58–72% train on parity, and 13–14 points lost on MONK‑1.
+- **For 2‑layer problems, chains buy no cost bound that the shared network lacks.** A 2‑layer shared network already has max d = 2 (Step 29). The bound only pays off against deeper shared networks, and there the best chains matched them on parity but not on MONK‑2.
+
+**Conclusion.** Masked OR layers are a relabeling of what the network already has, and harmful as the last hidden layer. Stage chains give exact backprop with a proven k + 1 trace bound. At width 4 and k = 1, with one or two bottleneck bits plus raw‑input skips, they lose little accuracy on these benchmarks, though it is not "no accuracy lost" on MONK‑2 at depth 3. Whether wider stages or more of them recover deep MONK‑2 is the natural follow‑up.
+
+---
+
+### Step 31 — Neck skips: later stages also read earlier stages' bits
+
+In Step 30's chains, stage 3 sees only the raw inputs and stage 2's neck bit; stage 1's bit reaches it only through stage 2. A *neck skip* lets a stage's first AND layer also read earlier necks directly (both polarities, like every other signal). With skip distance `D`, a stage reads the `D` most recent necks. `D = 1` is Step 30, and `D = all` means every earlier neck. This is `stage_chain_spec(k, stages, w, neck_skip=D)`.
+
+`Circuit` now takes an optional fourth field per layer: the earlier layers it reads, besides the previous one. The exact backward was generalized to match:
+
+- A neuron's readers can sit in several later layers.
+- The chain rule is used on a row only if the flip changes one reader and no other reader of the neuron sits in a later layer than that one. Otherwise the row is traced.
+- The tracer settles a row only once a single changed neuron is still read later and none of its readers has been evaluated yet.
+- `post_dominator` now checks dominance on the DAG directly.
+
+Tests check the backward against brute force on 525 random neck‑skip circuits, and every trace against its post‑dominator. On all 208 Step 30 architectures, the derivatives and trace logs are bit‑identical to the old layered code. Everything is still Boolean.
+
+**Expected trace bound.** For `D = 1`, every neck post‑dominates its stage, so the bound is `k + 1` layers (Step 30). For `D ≥ 2` there is no single‑node bound short of the output. Neck `t` is read by stage `t+1`, which makes neck `t+1`, and directly by stage `t+2`. So the paths from any neck can alternate between two necks, and no single neck lies on all of them. Only a *pair* of consecutive necks cuts the circuit. The stem tracer settles a row only when one changed neuron is left, so on rows where both necks of a pair change, it runs to the output. A test checks that such far post‑dominators occur.
+
+**Results** (`test.py` section 17): Step 26's cases and seeds, 1,760 runs, 11 minutes. All chains use width 4. *S* is the number of stages. Because chains with ≥3 stages have more weights than the case's network, each one is compared with **two** shared baselines: the case's own network, and one whose first layer is widened to the D=1 chain's weight count (*shared ≈ S*). The Δ values are paired test differences from the case's shared network. *max d* is the largest distance any traced row travelled. *→out* is the share of traced rows that reached the output.
+
+```
+                     train acc. (fit/20) or test Δ                                                 traces (all cases)
+                     Parity n=3  Parity n=4  MONK-1      MONK-2      MONK-3      MONK-2 3L      stems   mean d  max d   →out
+shared               95.6 (16)   89.7 (4)    92.5        70.9        96.7        73.4           4-24%   2.0-2.1  2-3   45-100%
+chain k=1 (Step 30)  99.4 (19)   87.5 (4)   −1.9 ± 2.3  −1.3 ± 1.4  −0.1 ± 0.4  −4.5 ± 1.4    0-4%    2.0      2      ~100%
+S=3 D=1              93.8 (14)   77.5 (3)   −0.4 ± 2.6  −2.0 ± 1.3  −0.3 ± 0.4  −4.5 ± 1.4    0-4%    2.0      2     86-100%
+S=3 D=all (=D=2)     94.4 (13)   85.3 (5)   −1.1 ± 2.0  −1.9 ± 1.2  +0.3 ± 0.4  −4.4 ± 1.7    0-8%    2.6-3.2  4     47-68%
+shared ≈ S=3         99.4 (19)   89.7 (4)   +0.9 ± 2.0  +2.7 ± 1.9  −0.8 ± 0.3  −1.7 ± 1.5    3-11%   2.0-2.1  2-3   61-100%
+S=5 D=1              88.8 (10)   65.0 (0)   +0.9 ± 2.2  −2.2 ± 1.1  +0.4 ± 0.4  −4.7 ± 1.6    0-2%    2.0      2     41-98%
+S=5 D=2              90.0 (12)   73.8 (1)   +0.8 ± 2.0  −1.6 ± 1.3  +0.2 ± 0.4  −4.1 ± 1.0    0-5%    3.0-3.9  5-8   11-56%
+S=5 D=all            93.1 (13)   76.6 (2)   +1.3 ± 2.1  −1.1 ± 1.4  −0.2 ± 0.3  −3.6 ± 1.2    1-8%    5.0-5.9  8     16-72%
+shared ≈ S=5         97.5 (17)   92.5 (9)   +2.8 ± 1.9  +3.8 ± 1.5  −0.6 ± 0.3  −2.1 ± 1.3    1-8%    2.0-2.2  2-3   83-100%
+k=2 S=3 D=1          83.8 (12)   68.8 (0)   −3.2 ± 1.8  −1.0 ± 1.5  −0.5 ± 0.9  −3.5 ± 2.0    5-10%   2.0-2.1  3     43-91%
+k=2 S=3 D=all        80.0  (8)   66.2 (0)   −3.5 ± 2.3  −1.6 ± 1.5  −2.3 ± 1.3  −4.0 ± 1.6    5-9%    2.0-2.7  6     33-79%
+```
+
+The 3‑layer parity case gives the same chain numbers as 2‑layer 4‑bit parity, because matching picks the same chains. Majority is within noise everywhere. Both are in section 17's full output.
+
+What this shows:
+
+- **The 3‑layer MONK‑2 gap is not closed.** Neck skips move it from −4.5 / −4.7 (D=1) to −4.4, −4.1 and −3.6. Each of those changes is well inside one standard error. Every chain variant, however many stages or skips it has, ends at 76–80% train on MONK‑2, against 80–84% for shared networks (82% at the 3‑layer budget). The missing accuracy is in fitting, not in generalization.
+- **Extra stages do not help, with or without skips.** On parity, more stages make things worse: 4‑bit parity falls from 87.5% (2 stages) to 77.5% (3) to 65% (5) with D=1. Skips recover part of that loss (65 → 74 → 77%), the one place they clearly help. On MONK's, 5 stages perform about like 3. Meanwhile, a shared network given the same extra weights gains: +2.7 and +3.8 on 2‑layer MONK‑2, and 92.5% with 9/20 fits on 4‑bit parity. **At matched weights**, chains trail shared networks by 4.6–6.0 points on 2‑layer MONK‑2, a larger gap than Step 30 showed at the smaller budget.
+- **The trace bound behaves as predicted.** With D=1 every trace stops within k + 1 layers (max d = 2 for k = 1, 3 for k = 2). With D ≥ 2 the longest traces reach the output in most cases (max d = 4, 6 and 8, the distance from the first neck to the output; 5–7 in some S=5 D=2 cases). Mean trace length rises from 2.0 to 3.0–3.9 layers (D=2) and 5.0–5.9 (D=all). *→out* falls from 41–100% at D=1 to 11–72% at D≥2. That isn't a contradiction: at D=1 almost all stems are in the last stage, whose post‑dominator is the output itself, while at D≥2 the extra stems sit in early necks. Stems stay rare, at 0–9% of hidden signals against 17–24% for deep shared networks.
+- **Skips usually cost time.** Run times depend on the search path, but D=all is typically 1.5× the D=1 time, and up to 4× (5‑stage parity). On MONK‑2 3L a run takes 10.5 → 15.3 s (S=3) and 15.6 → 25.4 s (S=5), against 9.2 s for shared.
+
+**Conclusion.** Neck skips don't do what they were meant to do. They give up the `k + 1` trace bound, which was the reason for building stage chains, and they buy no accuracy beyond noise on MONK's. They partly repair the damage that more stages do on parity. The constraint that matters looks like the one‑bit neck itself: each stage hands on one bit, and reading more of those bits doesn't help much. The cheaper direction, if bounded reconvergence is still wanted, is wider necks (2–4 OR bits per stage). That keeps a reconvergence bound (a cut of `n` neck bits), but the tracer then has to settle rows on a set of changed neurons instead of a single one.
+
 ---
 
 ## How This Compares to Standard (Real‑Valued) Backprop
@@ -1106,6 +1199,8 @@ Three more scaling dimensions worth separating out:
 | `bool_net.py` | Full multi‑layer Boolean neural network with backpropagation |
 | `tests/test_bool_net.py` | Fast regression tests (~6s): backward exactness vs brute force, convergence, reproducibility, regularization. Run `python3 -m unittest discover -s tests -v` |
 | `test.py` | Slower experiment harness that produces the README's numbers (section 5 uses all CPU cores) |
+| `circuits.py` | Generalized networks (Steps 30–31): masked OR layers, raw-input skips, reads of earlier layers, stage chains with neck skips; exact stem-analysis backward for AND/OR gates on any layered DAG |
+| `tests/test_circuits.py` | Circuit backward vs brute force (incl. neck skips), all-AND Circuit = BooleanNetwork, the De Morgan OR/AND equivalence, stage-chain trace bound and post-dominators |
 | `datasets.py` | Loader for the MONK's problems (official splits, one‑hot encoded to 17 bits) |
 | `baselines.py` | Reference learners: majority label, Hamming nearest neighbour, ID3‑style decision tree |
 | `data/monks/` | MONK's problems as downloaded from the UCI ML Repository (CC BY 4.0) |

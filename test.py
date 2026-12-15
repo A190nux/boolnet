@@ -1,5 +1,5 @@
 """
-test.py — Fifteen investigations, each producing numbers to fold back into the README:
+test.py — Seventeen investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -19,6 +19,8 @@ test.py — Fifteen investigations, each producing numbers to fold back into the
  13. The exact backward pass by stem analysis: cost vs re-simulation and one-pass.
  14. Tree networks (no hidden fan-out): what the exact-by-construction chain rule costs.
  15. How far reconvergence reaches: stem trace lengths vs structural post-dominators.
+ 16. Stage chains with raw-input skips, and masked OR layers, vs shared networks and trees.
+ 17. Neck skips: stage chains whose later stages also read earlier stages' bits.
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -1239,6 +1241,288 @@ def run_trace_length_section(seeds=range(20)):
     print()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 16. Stage chains with raw-input skips, and masked OR layers
+# ─────────────────────────────────────────────────────────────────────────────
+
+from circuits import Circuit, stage_chain_spec, and_twin
+
+
+def _spec_weights(n, spec):
+    """Learnable weights of a Circuit with this spec (without building it)."""
+    total, widths = 0, []
+    for k, s in enumerate(spec):
+        w, skip = s[1], s[2]
+        extra = s[3] if len(s) > 3 else ()
+        if k == 0:
+            sig = n
+        else:
+            sig = widths[k - 1] + sum(widths[l] for l in extra) + (n if skip else 0)
+        total += 2 * sig * w
+        widths.append(w)
+    return total + spec[-1][1]
+
+
+def _matched(n, target, family):
+    """The member of `family(param)` whose weight count is closest to target
+    (ties: the first, i.e. the smallest parameters)."""
+    best = None
+    for params, spec in family:
+        diff = abs(_spec_weights(n, spec) - target)
+        if best is None or diff < best[0]:
+            best = (diff, params, spec)
+    return best[2]
+
+
+def _arch_spec(n, widths, variant):
+    target = 2 * n * widths[0] + sum(2 * a * b for a, b in zip(widths, widths[1:])) + widths[-1]
+    if variant.startswith("chain k="):
+        k, w = int(variant[8]), int(variant.split("w=")[1])   # "chain k=K w=W"
+        return _matched(n, target, [(S, stage_chain_spec(k, S, w))
+                                    for S in range(2, 13)])
+    layouts = {
+        "OR k=1":   "AOA",  "AND twin k=1": "AAA",
+        "OR k=2":   "AAOA", "OR mix": "AOAA", "AND twin k=2": "AAAA",
+        "OR last":  "AO",   "AND twin last": "AA",
+    }
+    kinds = layouts[variant]
+    return _matched(n, target, [(w, [('and' if c == 'A' else 'or', w, False) for c in kinds])
+                                for w in range(2, 25)])
+
+
+ARCH_VARIANTS = ["shared", "tree",
+                 "chain k=1 w=2", "chain k=1 w=4", "chain k=2 w=2", "chain k=2 w=4",
+                 "chain k=3 w=2", "chain k=3 w=4",
+                 "OR k=1", "AND twin k=1", "OR k=2", "OR mix", "AND twin k=2",
+                 "OR last", "AND twin last"]
+
+
+def _arch_job(job):
+    case_i, seed, variant = job
+    name, n, load, widths, kw = CHAIN_CASES[case_i]
+    train_data, test_data = load()
+    packed = PackedData(train_data)
+    if variant in ("shared", "tree"):
+        net = BooleanNetwork(n, widths, seed=seed, tree=variant == "tree")
+        shape = str(widths).replace(" ", "")
+    else:
+        spec = _arch_spec(n, widths, variant)
+        net = Circuit(n, spec, seed=seed)
+        shape = "".join(f"{kd[0].upper()}{w}{'+x' if sk else ''} "
+                        for kd, w, sk in zip(net.kinds, net.layer_widths, net.skips)).strip()
+    n_weights = len(list(net.all_weight_ids()))
+    if variant == "tree":
+        n_weights = sum(1 for _ in net.all_weight_ids())
+    counters = _trace_counters()
+    exact_fn = net.backward_packed
+
+    def logged(pd, rows=None):
+        if pd is not packed or rows is None:
+            return exact_fn(pd, rows)
+        st = {"log": []}
+        r = exact_fn(pd, rows, stats=st)
+        _absorb(net, st, counters)
+        return r
+
+    net.backward_packed = logged
+    t0 = time.perf_counter()
+    train(net, packed, verbose=False, seed=seed, **kw)
+    dt = time.perf_counter() - t0
+    tr = 1 - compute_loss(net, packed) / len(packed)
+    te = (1 - compute_loss(net, test_data) / len(test_data)) if test_data else None
+    max_dom = max(counters["dom_dist"]) if counters["dom_dist"] else 0
+    return case_i, seed, variant, tr, te, dt, n_weights, shape, counters, max_dom
+
+
+def run_arch_section(seeds=range(20)):
+    print("=" * 78)
+    print("16. STAGE CHAINS WITH RAW-INPUT SKIPS, AND MASKED OR LAYERS")
+    print("=" * 78)
+    print("  Step 26's cases and seeds, one train() run each, all with the exact")
+    print("  stem-analysis backward. shared/tree as in Step 28. chain k w = stages of")
+    print("  k AND layers of width w closed by a width-1 OR; each later stage reads that")
+    print("  bit plus the raw inputs (+x); the number of stages matches the shared")
+    print("  network's weight count. OR variants: masked OR layers (O) among AND layers")
+    print("  (A), uniform width matched the same way; each has an all-AND twin of the")
+    print("  same shape. Δ test = paired difference vs shared, same seed.")
+    jobs = [(c, s, v) for c in range(len(CHAIN_CASES)) for s in seeds
+            for v in ARCH_VARIANTS]
+    res = _parallel_map(_arch_job, jobs, label="runs")
+    by = {}
+    for c, s, v, tr, te, dt, nw, shape, cnt, md in res:
+        by[(c, s, v)] = (tr, te, dt, nw, shape, cnt, md)
+    print(f"    {'case / variant':26s} {'shape':24s} {'#W':>4s} {'fit':>6s} {'train':>6s}"
+          f" {'test':>13s} {'Δ test':>12s} {'stems':>6s} {'mean d':>6s} {'→out':>6s}"
+          f" {'max dom':>7s} {'s/run':>6s}")
+    for c, (name, *_ ) in enumerate(CHAIN_CASES):
+        print(f"    {name}")
+        for v in ARCH_VARIANTS:
+            rows = [by[(c, s, v)] for s in seeds]
+            fit = sum(r[0] == 1 for r in rows)
+            trm = sum(r[0] for r in rows) / len(rows)
+            if rows[0][1] is not None:
+                m, se = _mean_se([r[1] for r in rows])
+                test = f"{100*m:5.1f} ± {100*se:3.1f}"
+                if v == "shared":
+                    delta = ""
+                else:
+                    dm, dse = _mean_se([by[(c, s, v)][1] - by[(c, s, "shared")][1]
+                                        for s in seeds])
+                    delta = f"{100*dm:+5.1f} ± {100*dse:3.1f}"
+            else:
+                test, delta = "—", ""
+            cnt = _trace_counters()
+            for r in rows:
+                for k_ in ("signals", "stems", "rows", "out"):
+                    cnt[k_] += r[5][k_]
+                for d, x in r[5]["dist"].items():
+                    cnt["dist"][d] = cnt["dist"].get(d, 0) + x
+            md = max(r[6] for r in rows)
+            mean_d = (sum(d * x for d, x in cnt["dist"].items()) / cnt["rows"]
+                      if cnt["rows"] else 0)
+            print(f"      {v:24s} {rows[0][4]:24s} {rows[0][3]:4d} {fit:3d}/{len(rows):<2d}"
+                  f" {100*trm:5.1f}% {test:>13s} {delta:>12s} {_pct(cnt['stems'], cnt['signals']):>6s}"
+                  f" {mean_d:6.2f} {_pct(cnt['out'], cnt['rows']):>6s} {md:7d}"
+                  f" {sum(r[2] for r in rows)/len(rows):6.2f}")
+    print("     #W = learnable weights; fit = runs reaching 100% train. Trace columns are")
+    print("     over training's backward calls (Step 29): stems = % of hidden signals;")
+    print("     mean d = mean distance a traced row's change travels; →out = % of traced")
+    print("     rows reaching the output OR; max dom = largest post-dominator distance of")
+    print("     any stem seen (for chains, at most k+1 by construction).")
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 17. Neck skips: later stages also read earlier stages' bits
+# ─────────────────────────────────────────────────────────────────────────────
+
+NECK_VARIANTS = ["shared", "chain k=1 w=4",
+                 "S=3 D=1", "S=3 D=all", "shared ≈ S=3",
+                 "S=5 D=1", "S=5 D=2", "S=5 D=all", "shared ≈ S=5",
+                 "k=2 S=3 D=1", "k=2 S=3 D=all"]
+
+
+def _neck_spec(n, widths, variant):
+    """Circuit spec, or None for a BooleanNetwork variant."""
+    if variant in ("shared", "shared ≈ S=3", "shared ≈ S=5"):
+        return None
+    if variant == "chain k=1 w=4":
+        return _arch_spec(n, widths, variant)
+    k = 2 if variant.startswith("k=2") else 1
+    S = int(variant.split("S=")[1][0])
+    D = variant.split("D=")[1]
+    return stage_chain_spec(k, S, 4, neck_skip=None if D == "all" else int(D))
+
+
+def _neck_widths(n, widths, variant):
+    """Shared-network widths: the case's, or its first width grown to match
+    the weight count of the S-stage, D=1 chain."""
+    if variant == "shared":
+        return list(widths)
+    S = int(variant.split("S=")[1][0])
+    target = _spec_weights(n, stage_chain_spec(1, S, 4))
+    best = None
+    for w0 in range(2, 64):
+        ws = [w0] + list(widths[1:])
+        cnt = _spec_weights(n, [('and', w, False) for w in ws])
+        if best is None or abs(cnt - target) < best[0]:
+            best = (abs(cnt - target), ws)
+    return best[1]
+
+
+def _neck_job(job):
+    case_i, seed, variant = job
+    name, n, load, widths, kw = CHAIN_CASES[case_i]
+    train_data, test_data = load()
+    packed = PackedData(train_data)
+    spec = _neck_spec(n, widths, variant)
+    if spec is None:
+        ws = _neck_widths(n, widths, variant)
+        net = BooleanNetwork(n, ws, seed=seed)
+        shape = str(ws).replace(" ", "")
+    else:
+        net = Circuit(n, spec, seed=seed)
+        shape = f"{sum(kd == 'or' for kd in net.kinds) + 1} stages"
+    n_weights = len(list(net.all_weight_ids()))
+    counters = _trace_counters()
+    exact_fn = net.backward_packed
+
+    def logged(pd, rows=None):
+        if pd is not packed or rows is None:
+            return exact_fn(pd, rows)
+        st = {"log": []}
+        r = exact_fn(pd, rows, stats=st)
+        _absorb(net, st, counters)
+        return r
+
+    net.backward_packed = logged
+    t0 = time.perf_counter()
+    train(net, packed, verbose=False, seed=seed, **kw)
+    dt = time.perf_counter() - t0
+    tr = 1 - compute_loss(net, packed) / len(packed)
+    te = (1 - compute_loss(net, test_data) / len(test_data)) if test_data else None
+    return case_i, seed, variant, tr, te, dt, n_weights, shape, counters, len(net.layers)
+
+
+def run_neck_skip_section(seeds=range(20)):
+    print("=" * 78)
+    print("17. NECK SKIPS: LATER STAGES ALSO READ EARLIER STAGES' BITS")
+    print("=" * 78)
+    print("  Stage chains of k AND layers of width 4 closed by a width-1 OR neck;")
+    print("  each later stage's first layer reads the previous neck, the D-1 necks")
+    print("  before it (D=all: every earlier neck) and the raw inputs. 'shared ≈ S=s'")
+    print("  = an ordinary network whose first layer is widened to the weight count")
+    print("  of the s-stage D=1 chain. Step 26's cases and seeds; Δ test = paired vs")
+    print("  shared. Expected trace bound: k+1 layers for D=1; for D≥2 none short of")
+    print("  the output (a neck's paths can alternate between disjoint necks).")
+    jobs = [(c, s, v) for c in range(len(CHAIN_CASES)) for s in seeds
+            for v in NECK_VARIANTS]
+    res = _parallel_map(_neck_job, jobs, label="runs")
+    by = {}
+    for c, s, v, tr, te, dt, nw, shape, cnt, depth in res:
+        by[(c, s, v)] = (tr, te, dt, nw, shape, cnt, depth)
+    print(f"    {'case / variant':24s} {'shape':12s} {'#W':>4s} {'fit':>6s} {'train':>6s}"
+          f" {'test':>13s} {'Δ test':>12s} {'stems':>6s} {'mean d':>6s} {'max d':>5s}"
+          f" {'max dom':>7s} {'→out':>6s} {'s/run':>6s}")
+    for c, (name, *_ ) in enumerate(CHAIN_CASES):
+        print(f"    {name}")
+        for v in NECK_VARIANTS:
+            rows = [by[(c, s, v)] for s in seeds]
+            fit = sum(r[0] == 1 for r in rows)
+            trm = sum(r[0] for r in rows) / len(rows)
+            if rows[0][1] is not None:
+                m, se = _mean_se([r[1] for r in rows])
+                test = f"{100*m:5.1f} ± {100*se:3.1f}"
+                if v == "shared":
+                    delta = ""
+                else:
+                    dm, dse = _mean_se([by[(c, s, v)][1] - by[(c, s, "shared")][1]
+                                        for s in seeds])
+                    delta = f"{100*dm:+5.1f} ± {100*dse:3.1f}"
+            else:
+                test, delta = "—", ""
+            cnt = _trace_counters()
+            for r in rows:
+                for k_ in ("signals", "stems", "rows", "out"):
+                    cnt[k_] += r[5][k_]
+                for key in ("dist", "dom_dist"):
+                    for d, x in r[5][key].items():
+                        cnt[key][d] = cnt[key].get(d, 0) + x
+            mean_d = (sum(d * x for d, x in cnt["dist"].items()) / cnt["rows"]
+                      if cnt["rows"] else 0)
+            max_d = max(cnt["dist"], default=0)
+            max_dom = max(cnt["dom_dist"], default=0)
+            print(f"      {v:22s} {rows[0][4]:12s} {rows[0][3]:4d} {fit:3d}/{len(rows):<2d}"
+                  f" {100*trm:5.1f}% {test:>13s} {delta:>12s} {_pct(cnt['stems'], cnt['signals']):>6s}"
+                  f" {mean_d:6.2f} {max_d:5d} {max_dom:7d} {_pct(cnt['out'], cnt['rows']):>6s}"
+                  f" {sum(r[2] for r in rows)/len(rows):6.2f}")
+    print("     Trace columns over training's backward calls: stems = % of hidden")
+    print("     signals traced; mean d / max d = mean and largest distance a traced row")
+    print("     travelled; max dom = largest post-dominator distance of any traced stem;")
+    print("     →out = % of traced rows reaching the output OR.")
+    print()
+
+
 if __name__ == "__main__":
     run_convergence_section()
     run_complexity_section()
@@ -1255,3 +1539,5 @@ if __name__ == "__main__":
     run_stem_analysis_section()
     run_tree_section()
     run_trace_length_section()
+    run_arch_section()
+    run_neck_skip_section()
