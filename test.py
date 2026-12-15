@@ -1,5 +1,5 @@
 """
-test.py — Nine investigations, each producing numbers to fold back into the README:
+test.py — Twenty-four investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -13,6 +13,21 @@ test.py — Nine investigations, each producing numbers to fold back into the RE
   7. Neutral moves: isolating why λ > 0 helps the search.
   8. Sparse initialization: are sparse networks easier to search?
   9. Does sparse initialization hurt the toy benchmarks?
+ 10. MONK's with the configuration chosen on a validation split.
+ 11. MONK's with the configuration chosen by 5-fold cross-validation.
+ 12. The one-pass Boolean chain rule vs the exact backward pass, during training.
+ 13. The exact backward pass by stem analysis: cost vs re-simulation and one-pass.
+ 14. Tree networks (no hidden fan-out): what the exact-by-construction chain rule costs.
+ 15. How far reconvergence reaches: stem trace lengths vs structural post-dominators.
+ 16. Stage chains with raw-input skips, and masked OR layers, vs shared networks and trees.
+ 17. Neck skips: stage chains whose later stages also read earlier stages' bits.
+ 18. Wide necks: stage chains whose stages pass on several bits.
+ 19. A hand-built exact MONK-2 chain: does training find it (representation vs search)?
+ 20. SAT: which shapes can represent MONK-2 exactly (needs python-sat, in .venv)?
+ 21. Better search on MONK-2: diagnosis of where train() stops; tabu, annealing, mask rewrites.
+ 22. Rewrites at scale: cost per step, the backward pass under fan-out, larger tasks.
+ 23. Speed: sparse weight lists, a faster mask search; identical to Step 36, timed per part.
+ 24. Lazy kicks, row-restricted and batched climbs: speed, identity, and accuracy effects.
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -578,6 +593,1958 @@ def run_sparse_toy_section(n_fit=40, gen_seeds=range(200, 220)):
     print()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 10. MONK's with configuration chosen on a validation split
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Ordered cheapest/simplest first: ties in validation accuracy go to the
+# earlier entry. All use the current defaults (sparse init, λ=0).
+VAL_CONFIGS = {
+    "[8,4]":                 ([8, 4], {}),
+    "[8,4] stuck50":         ([8, 4], {"max_stuck": 50, "max_steps": 3000}),
+    "[15] stuck50":          ([15],   {"max_stuck": 50, "max_steps": 3000}),
+    "[20] stuck50":          ([20],   {"max_stuck": 50, "max_steps": 3000}),
+    "[15] stuck50 margin":   ([15],   {"max_stuck": 50, "max_steps": 3000, "margin": True}),
+    "[20] stuck50 margin":   ([20],   {"max_stuck": 50, "max_steps": 3000, "margin": True}),
+}
+
+
+def _val_split(train_data, seed, frac=0.75):
+    rows = list(train_data.items())
+    random.Random(1000 + seed).shuffle(rows)
+    cut = int(len(rows) * frac)
+    return dict(rows[:cut]), dict(rows[cut:])
+
+
+def _val_job(job):
+    """phase 'val': train on the fit part, score on validation.
+    phase 'full': train on the whole official training set, score on test."""
+    problem, seed, cfg, phase = job
+    train_data, test_data = load_monks(problem)
+    if phase == "val":
+        train_data, test_data = _val_split(train_data, seed)
+    widths, kw = VAL_CONFIGS[cfg]
+    t0 = time.perf_counter()
+    net = train_with_restarts(17, widths, train_data, n_restarts=3,
+                              verbose=False, seed=seed, **kw)
+    tr, te = evaluate(net, train_data, test_data, verbose=False)
+    return problem, seed, cfg, phase, tr, te, time.perf_counter() - t0
+
+
+def _mean_se(xs):
+    m = sum(xs) / len(xs)
+    se = ((sum((x - m) ** 2 for x in xs) / (len(xs) - 1)) ** 0.5 / len(xs) ** 0.5
+          if len(xs) > 1 else 0.0)
+    return m, se
+
+
+def run_validation_section(seeds=range(10)):
+    print("=" * 78)
+    print("10. MONK'S WITH CONFIGURATION CHOSEN ON A VALIDATION SPLIT")
+    print("=" * 78)
+    cfgs = list(VAL_CONFIGS)
+    jobs = [(p, s, c, ph) for p in (1, 2, 3) for s in seeds for c in cfgs
+            for ph in ("val", "full")]
+    res = _parallel_map(_val_job, jobs)
+    by = {(p, s, c, ph): (tr, te, dt) for p, s, c, ph, tr, te, dt in res}
+    for p in (1, 2, 3):
+        train_data, test_data = load_monks(p)
+        tree = evaluate(DecisionTree(train_data), train_data, test_data, verbose=False)[1]
+        nn = evaluate(NearestNeighbour(train_data), train_data, test_data, verbose=False)[1]
+        chosen, tests = [], []
+        for s in seeds:
+            best = max(cfgs, key=lambda c: (by[(p, s, c, "val")][1], -cfgs.index(c)))
+            chosen.append(best)
+            tests.append(by[(p, s, best, "full")][1])
+        m, se = _mean_se(tests)
+        print(f"  MONK-{p}: decision tree {100*tree:.1f}%, nearest neighbour {100*nn:.1f}%")
+        print(f"    BoolNet, config chosen on validation:  test {100*m:5.1f}% ± {100*se:.1f}"
+              f"   (per seed: {', '.join(f'{100*t:.0f}' for t in tests)})")
+        counts = {c: chosen.count(c) for c in cfgs if chosen.count(c)}
+        print(f"    chosen: {counts}")
+        print(f"    for reference only (NOT used for selection) — each config fixed:")
+        for c in cfgs:
+            vals = [by[(p, s, c, "val")][1] for s in seeds]
+            tes = [by[(p, s, c, "full")][1] for s in seeds]
+            trs = [by[(p, s, c, "full")][0] for s in seeds]
+            dts = [by[(p, s, c, "full")][2] for s in seeds]
+            vm, _ = _mean_se(vals)
+            tm, tse = _mean_se(tes)
+            print(f"      {c:22s} val {100*vm:5.1f}%   train {100*sum(trs)/len(trs):5.1f}%   "
+                  f"test {100*tm:5.1f}% ± {100*tse:.1f}   {sum(dts)/len(dts):6.1f}s/run")
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 11. MONK's with configuration chosen by 5-fold cross-validation
+# ─────────────────────────────────────────────────────────────────────────────
+
+CV_CONFIGS = ["[8,4]", "[8,4] stuck50", "[15] stuck50", "[20] stuck50"]   # cheapest first
+
+
+def _cv_folds(train_data, seed, k=5):
+    rows = list(train_data.items())
+    random.Random(2000 + seed).shuffle(rows)
+    return [dict(rows[i::k]) for i in range(k)]
+
+
+def _cv_job(job):
+    """fold f in 0..k-1: train on the other folds, score on fold f.
+    fold None: train on the full official training set, score on test."""
+    problem, seed, cfg, fold = job
+    train_data, test_data = load_monks(problem)
+    if fold is not None:
+        folds = _cv_folds(train_data, seed)
+        test_data = folds[fold]
+        train_data = {x: y for i, f in enumerate(folds) if i != fold for x, y in f.items()}
+    widths, kw = VAL_CONFIGS[cfg]
+    net = train_with_restarts(17, widths, train_data, n_restarts=3,
+                              verbose=False, seed=seed * 10 + (fold if fold is not None else 9),
+                              **kw)
+    tr, te = evaluate(net, train_data, test_data, verbose=False)
+    return problem, seed, cfg, fold, te
+
+
+def run_cv_section(seeds=range(10), k=5):
+    print("=" * 78)
+    print("11. MONK'S WITH CONFIGURATION CHOSEN BY 5-FOLD CROSS-VALIDATION")
+    print("=" * 78)
+    jobs = [(p, s, c, f) for p in (1, 2, 3) for s in seeds for c in CV_CONFIGS
+            for f in list(range(k)) + [None]]
+    res = _parallel_map(_cv_job, jobs)
+    acc = {(p, s, c, f): te for p, s, c, f, te in res}
+    for p in (1, 2, 3):
+        train_data, test_data = load_monks(p)
+        tree = evaluate(DecisionTree(train_data), train_data, test_data, verbose=False)[1]
+        cv = {(s, c): sum(acc[(p, s, c, f)] for f in range(k)) / k
+              for s in seeds for c in CV_CONFIGS}
+        chosen, tests = [], []
+        for s in seeds:
+            best = max(CV_CONFIGS, key=lambda c: (cv[(s, c)], -CV_CONFIGS.index(c)))
+            chosen.append(best)
+            tests.append(acc[(p, s, best, None)])
+        m, se = _mean_se(tests)
+        print(f"  MONK-{p}: decision tree {100*tree:.1f}%")
+        print(f"    BoolNet, config chosen by 5-fold CV:  test {100*m:5.1f}% ± {100*se:.1f}"
+              f"   (per seed: {', '.join(f'{100*t:.0f}' for t in tests)})")
+        print(f"    chosen: { {c: chosen.count(c) for c in CV_CONFIGS if chosen.count(c)} }")
+        print(f"    does CV rank configs like test does? (reference only, not used for selection)")
+        for c in CV_CONFIGS:
+            cvm, cvse = _mean_se([cv[(s, c)] for s in seeds])
+            tm, tse = _mean_se([acc[(p, s, c, None)] for s in seeds])
+            print(f"      {c:16s} CV {100*cvm:5.1f}% ± {100*cvse:.1f}   test {100*tm:5.1f}% ± {100*tse:.1f}")
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 12. The one-pass Boolean chain rule vs the exact backward pass, in training
+# ─────────────────────────────────────────────────────────────────────────────
+
+from bool_net import _score_single_flip
+
+# (name, n_inputs, train/test loader, widths, train() kwargs)
+def _toy(fn, n, frac):
+    return lambda: make_dataset(n, fn, frac) if frac < 1 else (
+        {x: fn(x) for x in all_inputs(n)}, {})
+
+CHAIN_CASES = [
+    ("Parity n=3 [6,4]",      3, _toy(parity, 3, 1.0),        [6, 4],    {}),
+    ("Parity n=4 [4,4]",      4, _toy(parity, 4, 1.0),        [4, 4],    {}),
+    ("Majority n=5 50% [8,4]", 5, _toy(majority, 5, 0.5),     [8, 4],    {}),
+    ("MONK-1 [8,4] stuck50",  17, lambda: load_monks(1),      [8, 4],    {"max_stuck": 50}),
+    ("MONK-2 [8,4] stuck50",  17, lambda: load_monks(2),      [8, 4],    {"max_stuck": 50}),
+    ("MONK-3 [8,4] stuck50",  17, lambda: load_monks(3),      [8, 4],    {"max_stuck": 50}),
+    ("Parity n=4 [4,4,4]",    4, _toy(parity, 4, 1.0),        [4, 4, 4], {}),
+    ("MONK-2 [8,4,4] stuck50", 17, lambda: load_monks(2),     [8, 4, 4], {"max_stuck": 50}),
+]
+
+CHAIN_COUNTERS = [
+    "steps",                  # training steps that ran the backward pass
+    "sig_rows",               # (hidden signal, error row) pairs examined
+    "reach1", "reach2",       # ... whose flip changes ≥1 / ≥2 next-layer neurons
+    "sreach2",                # ... ≥2 neurons that are themselves sensitive
+    "sens1",                  # ... whose exact sensitivity is 1
+    "x_fp", "x_fn",           # XOR chain rule: sensitivity wrong (says 1 / says 0)
+    "o_fp", "o_fn",           # OR  chain rule: same
+    "x_bad_clean",            # XOR wrong on a row with no ≥2-reach anywhere (must be 0)
+    "sig_steps", "sig_flagged",   # (step, hidden signal): any error row with reach≥2?
+    "w_bits",                 # (weight, error row) pairs with exact derivative 1
+    "wx_fp", "wx_fn", "wo_fp", "wo_fn",   # weight-derivative bits wrong
+    "x_set_diff", "o_set_diff",   # steps where the candidate SET differs
+    "x_pick_diff", "o_pick_diff", # steps where the flip train() would pick differs
+    "x_miss", "o_miss",       # ... because the rule found no improving flip at all
+    "x_worse", "o_worse",     # ... and picked a strictly lower-scoring flip
+    "cand_exact", "cand_x", "cand_o",   # candidates scored (cost of the step)
+]
+
+
+def _pick(net, masks, objective, current):
+    """The flip step 1 of train() would make given these derivative masks
+    (same ordering and tie-breaks; candidates scored exactly)."""
+    votes = {wid: m.bit_count() for wid, m in
+             sorted(masks.items(), key=lambda kv: (kv[1] & -kv[1]))}
+    cands = sorted((w for w in votes if net.is_safe_flip(w)),
+                   key=votes.get, reverse=True)
+    best, best_score = None, 0
+    for w in cands:
+        sc = _score_single_flip(net, objective, w, current)
+        if sc > best_score:
+            best, best_score = w, sc
+    return best, best_score, len(cands)
+
+
+def _shadow(net, packed, stats):
+    """Wrap net.backward_packed so every training-step call (on the training
+    data) also runs the one-pass chain rule and records how it compares.
+    The exact result is what training uses, so the trajectory is unchanged."""
+    exact_fn = net.backward_packed
+    objective = Objective(packed)
+
+    def wrapped(pd, rows=None):
+        exact = exact_fn(pd, rows)
+        if pd is not packed or rows is None:   # pair pre-filter: pass through
+            return exact
+        tx, to = [], []
+        one_x = net.backward_packed_onepass(pd, rows, "xor", tx)
+        one_o = net.backward_packed_onepass(pd, rows, "or", to)
+        sens = net.hidden_sensitivity_exact(pd)
+        st = stats
+        st["steps"] += 1
+        dirty = 0
+        for t in tx:
+            for r2 in t["reach2"]:
+                dirty |= r2
+        for t, t_or in zip(tx, to):
+            for p, sx in enumerate(t["sens"]):
+                e = sens[t["layer"]][p] & rows
+                sx &= rows
+                so = t_or["sens"][p] & rows
+                st["sig_rows"] += rows.bit_count()
+                st["sig_steps"] += 1
+                st["sig_flagged"] += bool(t["reach2"][p] & rows)
+                st["reach1"] += (t["reach1"][p] & rows).bit_count()
+                st["reach2"] += (t["reach2"][p] & rows).bit_count()
+                st["sreach2"] += (t["sreach2"][p] & rows).bit_count()
+                st["sens1"] += e.bit_count()
+                st["x_fp"] += (sx & ~e).bit_count()
+                st["x_fn"] += (e & ~sx).bit_count()
+                st["o_fp"] += (so & ~e).bit_count()
+                st["o_fn"] += (e & ~so).bit_count()
+                st["x_bad_clean"] += ((sx ^ e) & ~dirty).bit_count()
+        for wid in net.all_weight_ids():
+            e = exact.get(wid, 0)
+            x = one_x.get(wid, 0)
+            o = one_o.get(wid, 0)
+            st["w_bits"] += e.bit_count()
+            st["wx_fp"] += (x & ~e).bit_count()
+            st["wx_fn"] += (e & ~x).bit_count()
+            st["wo_fp"] += (o & ~e).bit_count()
+            st["wo_fn"] += (e & ~o).bit_count()
+        current = objective(net)
+        pe, se, ne = _pick(net, exact, objective, current)
+        st["cand_exact"] += ne
+        for tag, one in (("x", one_x), ("o", one_o)):
+            st[f"{tag}_set_diff"] += set(one) != set(exact)
+            p1, s1, n1 = _pick(net, one, objective, current)
+            st[f"cand_{tag}"] += n1
+            if p1 != pe:
+                st[f"{tag}_pick_diff"] += 1
+                st[f"{tag}_miss"] += p1 is None and pe is not None
+                st[f"{tag}_worse"] += s1 < se
+        return exact
+
+    net.backward_packed = wrapped
+
+
+def _chain_shadow_job(job):
+    case_i, seed = job
+    name, n, load, widths, kw = CHAIN_CASES[case_i]
+    train_data, _ = load()
+    packed = PackedData(train_data)
+    stats = dict.fromkeys(CHAIN_COUNTERS, 0)
+    net = BooleanNetwork(n, widths, seed=seed)
+    _shadow(net, packed, stats)
+    train(net, packed, verbose=False, seed=seed, **kw)
+    return case_i, stats
+
+
+def _chain_drive_job(job):
+    """Train with the derivative masks from `rule` ('exact', 'xor', 'or') —
+    every backward call, including the pair pre-filter's. Candidates are
+    still scored exactly, so a wrong derivative can only waste a check or
+    miss a candidate, never cause a bad update."""
+    case_i, seed, rule = job
+    name, n, load, widths, kw = CHAIN_CASES[case_i]
+    train_data, test_data = load()
+    packed = PackedData(train_data)
+    net = BooleanNetwork(n, widths, seed=seed)
+    if rule != "exact":
+        net.backward_packed = (lambda pd, rows=None:
+                               net.backward_packed_onepass(pd, rows, rule))
+    t0 = time.perf_counter()
+    train(net, packed, verbose=False, seed=seed, **kw)
+    dt = time.perf_counter() - t0
+    tr = 1 - compute_loss(net, packed) / len(packed)
+    te = (1 - compute_loss(net, test_data) / len(test_data)) if test_data else None
+    return case_i, seed, rule, tr, te, dt, repr(net.get_state())
+
+
+def _pct(a, b):
+    return f"{100 * a / b:5.1f}%" if b else "   —  "
+
+
+def run_chain_rule_section(seeds=range(20)):
+    print("=" * 78)
+    print("12. THE ONE-PASS BOOLEAN CHAIN RULE vs THE EXACT BACKWARD PASS")
+    print("=" * 78)
+    jobs = [(c, s) for c in range(len(CHAIN_CASES)) for s in seeds]
+    res = _parallel_map(_chain_shadow_job, jobs, label="shadowed runs")
+    agg = [dict.fromkeys(CHAIN_COUNTERS, 0) for _ in CHAIN_CASES]
+    for c, st in res:
+        for k, v in st.items():
+            agg[c][k] += v
+    print("  A. Shadowing: training follows the exact backward pass; at every step")
+    print("     the chain rule is run on the same error rows and compared.")
+    print("     Hidden-signal sensitivities, per (signal, error row):")
+    print(f"    {'case':24s} {'steps':>6s} {'reach≥1':>8s} {'reach≥2':>8s} {'sens≥2':>7s}"
+          f" {'XOR wrong':>10s} {'(fp/fn)':>13s} {'OR wrong':>9s} {'(fp/fn)':>13s} {'resim':>6s}")
+    tot = dict.fromkeys(CHAIN_COUNTERS, 0)
+    for c, (name, *_ ) in enumerate(CHAIN_CASES):
+        a = agg[c]
+        for k in tot:
+            tot[k] += a[k]
+        assert a["x_bad_clean"] == 0, "chain rule wrong on a row with no fan-out"
+    for name, a in [(n_, agg[c]) for c, (n_, *_ ) in enumerate(CHAIN_CASES)] + [("all cases pooled", tot)]:
+        r1 = a["reach1"]
+        print(f"    {name:24s} {a['steps']:6d} {_pct(r1, a['sig_rows']):>8s}"
+              f" {_pct(a['reach2'], r1):>8s} {_pct(a['sreach2'], r1):>7s}"
+              f" {_pct(a['x_fp'] + a['x_fn'], r1):>10s}"
+              f"  ({a['x_fp']:5d}/{a['x_fn']:5d}) {_pct(a['o_fp'] + a['o_fn'], r1):>9s}"
+              f"  ({a['o_fp']:5d}/{a['o_fn']:5d}) {_pct(a['sig_flagged'], a['sig_steps']):>6s}")
+    print("     reach≥1 = flip of the hidden signal changes ≥1 neuron of the next layer")
+    print("     (% of all pairs; only these can have a nonzero derivative). Every other")
+    print("     column is a % of the reach≥1 pairs: reach≥2 = it changes ≥2 neurons at")
+    print("     once (fan-out that reconverges at the output); sens≥2 = ≥2 of them are")
+    print("     sensitive; wrong = chain rule ≠ exact. Rows with no reach≥2 anywhere:")
+    print(f"     chain rule wrong on {tot['x_bad_clean']} of them (theory: always exact).")
+    print("     resim = % of (step, hidden signal) with ≥1 error row where reach≥2: the")
+    print("     signals a bit-packed exact hybrid would still have to re-simulate.")
+    print()
+    print("     Weight derivatives and the step's decision:")
+    print(f"    {'case':24s} {'∂ bits':>8s} {'XOR ∂ wrong':>12s} {'OR ∂ wrong':>11s}"
+          f" {'XOR pick≠':>10s} {'(miss/worse)':>12s} {'OR pick≠':>9s} {'(miss/worse)':>12s}"
+          f" {'scored ex/XOR/OR':>18s}")
+    for name, a in [(n_, agg[c]) for c, (n_, *_ ) in enumerate(CHAIN_CASES)] + [("all cases pooled", tot)]:
+        wb = a["w_bits"]
+        print(f"    {name:24s} {wb:8d} {_pct(a['wx_fp'] + a['wx_fn'], wb):>12s}"
+              f" {_pct(a['wo_fp'] + a['wo_fn'], wb):>11s}"
+              f" {_pct(a['x_pick_diff'], a['steps']):>10s} ({a['x_miss']:3d}/{a['x_worse']:3d})"
+              f"  {_pct(a['o_pick_diff'], a['steps']):>9s} ({a['o_miss']:3d}/{a['o_worse']:3d})"
+              f"  {a['cand_exact']:6d}/{a['cand_x']:5d}/{a['cand_o']:5d}")
+    print("     ∂ wrong = weight-derivative bits that differ, as % of exact 1-bits;")
+    print("     pick≠ = steps where train() would flip a different weight (miss: the")
+    print("     rule found no improving flip while exact did; worse: it picked a")
+    print("     strictly lower-scoring one); scored = candidates evaluated in total.")
+    print()
+
+    print("  B. Driving: train with each rule's derivatives (exact scoring unchanged).")
+    jobs = [(c, s, r) for c in range(len(CHAIN_CASES)) for s in seeds
+            for r in ("exact", "xor", "or")]
+    res = _parallel_map(_chain_drive_job, jobs, label="driven runs")
+    by = {}
+    for c, s, r, tr, te, dt, w in res:
+        by.setdefault((c, r), []).append((s, tr, te, dt, w))
+    print(f"    {'case':24s} {'rule':6s} {'fit (train=100%)':>16s} {'train':>7s}"
+          f" {'test':>14s} {'s/run':>7s} {'same final net as exact':>24s}")
+    for c, (name, *_ ) in enumerate(CHAIN_CASES):
+        ex = {s: w for s, *_, w in by[(c, "exact")]}
+        for r in ("exact", "xor", "or"):
+            rows = by[(c, r)]
+            fit = sum(tr == 1 for _, tr, *_ in rows)
+            trm = sum(tr for _, tr, *_ in rows) / len(rows)
+            tes = [te for _, _, te, *_ in rows if te is not None]
+            if tes:
+                m, se = _mean_se(tes)
+                test = f"{100*m:5.1f}% ± {100*se:3.1f}"
+            else:
+                test = "—"
+            dt = sum(d for *_, d, _ in rows) / len(rows)
+            same = sum(w == ex[s] for s, *_, w in rows)
+            print(f"    {name if r == 'exact' else '':24s} {r:6s} {fit:7d}/{len(rows):<8d}"
+                  f" {100*trm:6.1f}% {test:>14s} {dt:7.2f} {same:15d}/{len(rows)}")
+    print()
+
+    print("  C. Cost of one backward call (all 2^6 rows, width 8, density 0.15; per")
+    print("     depth, the first seed whose output and hidden sensitivities aren't")
+    print("     constant — random deep AND nets usually output a constant):")
+    pd = PackedData({x: parity(x) for x in all_inputs(6)})
+    print(f"    {'depth':>5s} {'seed':>5s} {'exact (ms)':>11s} {'one-pass (ms)':>14s} {'ratio':>6s}")
+    for depth in (2, 3, 4, 6, 8):
+        for seed in range(1000):
+            net = BooleanNetwork(6, [8] * depth, seed=seed, density=0.15)
+            out = net.forward_packed(pd)
+            if out in (0, pd.full):
+                continue
+            if any(m for row in net.hidden_sensitivity_exact(pd) for m in row):
+                break
+        reps = 50
+        t0 = time.perf_counter()
+        for _ in range(reps):
+            net.backward_packed_resim(pd)
+        te_ = (time.perf_counter() - t0) / reps
+        t0 = time.perf_counter()
+        for _ in range(reps):
+            net.backward_packed_onepass(pd)
+        to_ = (time.perf_counter() - t0) / reps
+        print(f"    {depth:5d} {seed:5d} {1000*te_:11.2f} {1000*to_:14.2f} {te_/to_:5.1f}×")
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 13. Exact backward by stem analysis: cost vs re-simulation and one-pass
+# ─────────────────────────────────────────────────────────────────────────────
+
+def run_stem_analysis_section(reps=5):
+    print("=" * 78)
+    print("13. EXACT BACKWARD BY STEM ANALYSIS (backward_packed) — COST")
+    print("=" * 78)
+    print("  ms per call, all 2^8 rows, density 0.1; per shape, the first seed whose")
+    print("  output and hidden sensitivities aren't constant. Results are checked")
+    print("  identical to the re-simulating reference on every shape.")
+    pd = PackedData({x: parity(x) for x in all_inputs(8)})
+    print(f"    {'width':>5s} {'depth':>5s} {'resim':>7s} {'stem':>7s} {'one-pass':>9s}"
+          f" {'resim/stem':>11s} {'stems/signals':>14s}")
+    for width in (8, 16, 32):
+        for depth in (2, 4, 6, 8):
+            for seed in range(1000):
+                net = BooleanNetwork(8, [width] * depth, seed=seed, density=0.1)
+                if net.forward_packed(pd) in (0, pd.full):
+                    continue
+                if any(m for row in net.hidden_sensitivity_exact(pd) for m in row):
+                    break
+            st = {}
+            assert net.backward_packed(pd, stats=st) == net.backward_packed_resim(pd)
+            ts = []
+            for fn in (net.backward_packed_resim, net.backward_packed,
+                       net.backward_packed_onepass):
+                t0 = time.perf_counter()
+                for _ in range(reps):
+                    fn(pd)
+                ts.append(1000 * (time.perf_counter() - t0) / reps)
+            print(f"    {width:5d} {depth:5d} {ts[0]:7.2f} {ts[1]:7.2f} {ts[2]:9.2f}"
+                  f" {ts[0] / ts[1]:10.1f}× {st.get('stems', 0):6d}/{st['signals']:<6d}")
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 14. Tree networks: no hidden fan-out, so the chain rule is exact for free
+# ─────────────────────────────────────────────────────────────────────────────
+
+TREE_VARIANTS = ["shared", "tree", "tree wide"]
+
+
+def _tree_widths(widths, variant):
+    if variant == "tree wide":
+        return [2 * w for w in widths[:-1]] + [widths[-1]]
+    return list(widths)
+
+
+def _tree_job(job):
+    """One train() run on a Step 26 case. 'shared' is the ordinary network
+    (exact backward by stem analysis); tree variants use the one-pass chain
+    rule, which is exact on them by construction."""
+    case_i, seed, variant = job
+    name, n, load, widths, kw = CHAIN_CASES[case_i]
+    train_data, test_data = load()
+    packed = PackedData(train_data)
+    tree = variant != "shared"
+    net = BooleanNetwork(n, _tree_widths(widths, variant), seed=seed, tree=tree)
+    fn = net.backward_packed_onepass if tree else net.backward_packed
+    timing = [0.0, 0]
+
+    def timed(pd, rows=None):
+        t0 = time.perf_counter()
+        r = fn(pd, rows)
+        timing[0] += time.perf_counter() - t0
+        timing[1] += 1
+        return r
+
+    net.backward_packed = timed
+    n_weights = len(list(net.all_weight_ids()))
+    t0 = time.perf_counter()
+    train(net, packed, verbose=False, seed=seed, **kw)
+    dt = time.perf_counter() - t0
+    tr = 1 - compute_loss(net, packed) / len(packed)
+    te = (1 - compute_loss(net, test_data) / len(test_data)) if test_data else None
+    ms = 1000 * timing[0] / max(timing[1], 1)
+    return case_i, seed, variant, tr, te, dt, ms, n_weights, net.complexity()
+
+
+def run_tree_section(seeds=range(20)):
+    print("=" * 78)
+    print("14. TREE NETWORKS (no hidden fan-out) vs ORDINARY ('shared') NETWORKS")
+    print("=" * 78)
+    print("  Step 26's cases and seeds, one train() run each. shared = ordinary")
+    print("  network, exact backward by stem analysis; tree = same widths, each")
+    print("  hidden neuron read by exactly one neuron of the next layer, one-pass")
+    print("  chain-rule backward (exact by construction); tree wide = tree with")
+    print("  hidden widths doubled. Δ test = paired difference vs shared, same seed.")
+    jobs = [(c, s, v) for c in range(len(CHAIN_CASES)) for s in seeds
+            for v in TREE_VARIANTS]
+    res = _parallel_map(_tree_job, jobs, label="runs")
+    by = {}
+    for c, s, v, tr, te, dt, ms, nw, cx in res:
+        by[(c, s, v)] = (tr, te, dt, ms, nw, cx)
+    print(f"    {'case':24s} {'variant':10s} {'widths':10s} {'#W':>5s} {'fit':>6s} {'train':>7s}"
+          f" {'test':>14s} {'Δ test':>13s} {'|W|':>5s} {'bwd ms':>7s} {'s/run':>6s}")
+    for c, (name, n, load, widths, kw) in enumerate(CHAIN_CASES):
+        for v in TREE_VARIANTS:
+            rows = [by[(c, s, v)] for s in seeds]
+            fit = sum(r[0] == 1 for r in rows)
+            trm = sum(r[0] for r in rows) / len(rows)
+            if rows[0][1] is not None:
+                m, se = _mean_se([r[1] for r in rows])
+                test = f"{100*m:5.1f}% ± {100*se:3.1f}"
+                if v == "shared":
+                    delta = ""
+                else:
+                    dm, dse = _mean_se([by[(c, s, v)][1] - by[(c, s, "shared")][1]
+                                        for s in seeds])
+                    delta = f"{100*dm:+5.1f} ± {100*dse:3.1f}"
+            else:
+                test, delta = "—", ""
+            w = str(_tree_widths(widths, v)).replace(" ", "")
+            print(f"    {name if v == 'shared' else '':24s} {v:10s} {w:10s} {rows[0][4]:5d}"
+                  f" {fit:3d}/{len(rows):<2d} {100*trm:6.1f}% {test:>14s} {delta:>13s}"
+                  f" {sum(r[5] for r in rows)/len(rows):5.1f}"
+                  f" {sum(r[3] for r in rows)/len(rows):7.3f} {sum(r[2] for r in rows)/len(rows):6.2f}")
+    print("     #W = learnable weights; fit = runs reaching 100% train; |W| = final")
+    print("     active weights; bwd ms = mean time of one training-step backward call.")
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 15. How far does reconvergence reach? Stem trace lengths vs dominators
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Step 26's cases, plus deeper networks (depth 2-3 allows distances 2-3 only).
+TRACE_CASES = CHAIN_CASES + [
+    ("Parity n=4 [8,8,4,4]",   4, _toy(parity, 4, 1.0),   [8, 8, 4, 4], {}),
+    ("MONK-1 [8,8,4,4] stuck50", 17, lambda: load_monks(1), [8, 8, 4, 4], {"max_stuck": 50}),
+    ("MONK-2 [8,8,4,4] stuck50", 17, lambda: load_monks(2), [8, 8, 4, 4], {"max_stuck": 50}),
+]
+TRACE_SNAPSHOTS = ["init", "training", "trained"]
+
+
+def _trace_counters():
+    return {"signals": 0, "stems": 0, "rows": 0, "out": 0, "early": 0,
+            "dom_out": 0, "region": 0, "dist": {}, "dom_dist": {}, "by": {},
+            "set": 0, "tables": 0, "table_maxd": 0}
+
+
+def _absorb(net, st, c):
+    """Fold one backward call's stem log into counters c."""
+    c["signals"] += st.get("signals", 0)
+    c["stems"] += st.get("stems", 0)
+    c["tables"] += st.get("set_traces", 0)
+    for _, _, log in st.get("set_log", ()):
+        c["table_maxd"] = max([c["table_maxd"]] + [d for d, _ in log])
+    for s, p, log in st["log"]:
+        dd, region = net.post_dominator(s, p)
+        c["dom_dist"][dd] = c["dom_dist"].get(dd, 0) + 1
+        c["dom_out"] += dd == len(net.layers) - s
+        c["region"] += region
+        for (d, how), n in log.items():
+            c["rows"] += n
+            c["dist"][d] = c["dist"].get(d, 0) + n
+            c["out"] += n * (how == "out")
+            c["set"] += n * (how == "set")
+            c["early"] += n * (d < dd)
+            key = (s, d, how == "out")
+            c["by"][key] = c["by"].get(key, 0) + n
+
+
+def _trace_job(job):
+    case_i, seed = job
+    name, n, load, widths, kw = TRACE_CASES[case_i]
+    train_data, _ = load()
+    packed = PackedData(train_data)
+    net = BooleanNetwork(n, widths, seed=seed)
+    res = {v: _trace_counters() for v in TRACE_SNAPSHOTS}
+    st = {"log": []}
+    net.backward_packed(packed, stats=st)
+    _absorb(net, st, res["init"])
+    exact_fn = net.backward_packed
+
+    def logged(pd, rows=None):
+        if pd is not packed or rows is None:
+            return exact_fn(pd, rows)
+        st = {"log": []}
+        r = exact_fn(pd, rows, stats=st)
+        _absorb(net, st, res["training"])
+        return r
+
+    net.backward_packed = logged
+    train(net, packed, verbose=False, seed=seed, **kw)
+    st = {"log": []}
+    exact_fn(packed, stats=st)
+    _absorb(net, st, res["trained"])
+    return case_i, res
+
+
+def run_trace_length_section(seeds=range(20)):
+    print("=" * 78)
+    print("15. HOW FAR DOES RECONVERGENCE REACH? STEM TRACES vs POST-DOMINATORS")
+    print("=" * 78)
+    print("  A stem is a hidden signal whose flip changes ≥2 live neurons of the next")
+    print("  layer on some row. Its trace runs until the change narrows to ≤1 neuron")
+    print("  or reaches the output OR. Distance d = layers from the stem to that point")
+    print("  (2 is the minimum; the output OR counts as layer depth). init = all")
+    print("  training rows at initialization; training = every training step's call")
+    print("  (error rows); trained = all training rows after training. 20 seeds.")
+    jobs = [(c, s) for c in range(len(TRACE_CASES)) for s in seeds]
+    res = _parallel_map(_trace_job, jobs, label="runs")
+    agg = [{v: _trace_counters() for v in TRACE_SNAPSHOTS} for _ in TRACE_CASES]
+    for c, r in res:
+        for v in TRACE_SNAPSHOTS:
+            a, b = agg[c][v], r[v]
+            for k in a:
+                if isinstance(a[k], dict):
+                    for d, x in b[k].items():
+                        a[k][d] = a[k].get(d, 0) + x
+                else:
+                    a[k] += b[k]
+    print(f"    {'case':26s} {'when':8s} {'stems':>6s} {'rows':>9s} {'d=2':>6s} {'d=3':>6s}"
+          f" {'d=4':>6s} {'→out':>6s} {'early':>6s} {'| dom d=2':>9s} {'d=3':>6s} {'d=4':>6s}"
+          f" {'dom=out':>8s} {'region':>7s}")
+    for c, (name, *_ ) in enumerate(TRACE_CASES):
+        for v in TRACE_SNAPSHOTS:
+            a = agg[c][v]
+            R, S = a["rows"], a["stems"]
+            dist = [_pct(a["dist"].get(d, 0), R) for d in (2, 3, 4)]
+            dom = [_pct(a["dom_dist"].get(d, 0), S) for d in (2, 3, 4)]
+            reg = f"{a['region'] / S:6.2f}" if S else "    — "
+            print(f"    {name if v == 'init' else '':26s} {v:8s} {_pct(S, a['signals']):>6s} {R:9d}"
+                  f" {dist[0]:>6s} {dist[1]:>6s} {dist[2]:>6s} {_pct(a['out'], R):>6s}"
+                  f" {_pct(a['early'], R):>6s}   {dom[0]:>7s} {dom[1]:>6s} {dom[2]:>6s}"
+                  f" {_pct(a['dom_out'], S):>8s} {reg:>7s}")
+    print("     stems = % of hidden signals (per call); rows = traced (stem, row) pairs;")
+    print("     d=… = % of traced rows settling at that distance; →out = % reaching the")
+    print("     output OR; early = % settling before the stem's structural post-dominator")
+    print("     (never after it: tested). dom d=… = % of stems whose immediate")
+    print("     post-dominator is at that distance; dom=out = it is the output OR;")
+    print("     region = mean hidden neurons strictly between stem and post-dominator.")
+    print()
+    print("  By stem layer (depth ≥ 3, during training): % of the layer's traced rows")
+    print("  settling at each distance; the last one listed is the output OR.")
+    for c, (name, n, load, widths, kw) in enumerate(TRACE_CASES):
+        depth = len(widths)
+        if depth < 3:
+            continue
+        by = agg[c]["training"]["by"]
+        print(f"    {name}")
+        for s in range(depth - 1):
+            tot = sum(x for (s2, _, _), x in by.items() if s2 == s)
+            cells = []
+            for d in range(2, depth - s + 1):
+                x = sum(v for (s2, d2, _), v in by.items() if s2 == s and d2 == d)
+                cells.append(f"d={d}{' (out)' if d == depth - s else ''}: {_pct(x, tot).strip()}")
+            print(f"      stem layer {s}: {tot:7d} rows   " + "   ".join(cells))
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 16. Stage chains with raw-input skips, and masked OR layers
+# ─────────────────────────────────────────────────────────────────────────────
+
+from circuits import Circuit, stage_chain_spec, and_twin
+
+
+def _spec_weights(n, spec):
+    """Learnable weights of a Circuit with this spec (without building it)."""
+    total, widths = 0, []
+    for k, s in enumerate(spec):
+        w, skip = s[1], s[2]
+        extra = s[3] if len(s) > 3 else ()
+        if k == 0:
+            sig = n
+        else:
+            sig = widths[k - 1] + sum(widths[l] for l in extra) + (n if skip else 0)
+        total += 2 * sig * w
+        widths.append(w)
+    return total + spec[-1][1]
+
+
+def _matched(n, target, family):
+    """The member of `family(param)` whose weight count is closest to target
+    (ties: the first, i.e. the smallest parameters)."""
+    best = None
+    for params, spec in family:
+        diff = abs(_spec_weights(n, spec) - target)
+        if best is None or diff < best[0]:
+            best = (diff, params, spec)
+    return best[2]
+
+
+def _arch_spec(n, widths, variant):
+    target = 2 * n * widths[0] + sum(2 * a * b for a, b in zip(widths, widths[1:])) + widths[-1]
+    if variant.startswith("chain k="):
+        k, w = int(variant[8]), int(variant.split("w=")[1])   # "chain k=K w=W"
+        return _matched(n, target, [(S, stage_chain_spec(k, S, w))
+                                    for S in range(2, 13)])
+    layouts = {
+        "OR k=1":   "AOA",  "AND twin k=1": "AAA",
+        "OR k=2":   "AAOA", "OR mix": "AOAA", "AND twin k=2": "AAAA",
+        "OR last":  "AO",   "AND twin last": "AA",
+    }
+    kinds = layouts[variant]
+    return _matched(n, target, [(w, [('and' if c == 'A' else 'or', w, False) for c in kinds])
+                                for w in range(2, 25)])
+
+
+ARCH_VARIANTS = ["shared", "tree",
+                 "chain k=1 w=2", "chain k=1 w=4", "chain k=2 w=2", "chain k=2 w=4",
+                 "chain k=3 w=2", "chain k=3 w=4",
+                 "OR k=1", "AND twin k=1", "OR k=2", "OR mix", "AND twin k=2",
+                 "OR last", "AND twin last"]
+
+
+def _arch_job(job):
+    case_i, seed, variant = job
+    name, n, load, widths, kw = CHAIN_CASES[case_i]
+    train_data, test_data = load()
+    packed = PackedData(train_data)
+    if variant in ("shared", "tree"):
+        net = BooleanNetwork(n, widths, seed=seed, tree=variant == "tree")
+        shape = str(widths).replace(" ", "")
+    else:
+        spec = _arch_spec(n, widths, variant)
+        net = Circuit(n, spec, seed=seed)
+        shape = "".join(f"{kd[0].upper()}{w}{'+x' if sk else ''} "
+                        for kd, w, sk in zip(net.kinds, net.layer_widths, net.skips)).strip()
+    n_weights = len(list(net.all_weight_ids()))
+    if variant == "tree":
+        n_weights = sum(1 for _ in net.all_weight_ids())
+    counters = _trace_counters()
+    exact_fn = net.backward_packed
+
+    def logged(pd, rows=None):
+        if pd is not packed or rows is None:
+            return exact_fn(pd, rows)
+        st = {"log": []}
+        r = exact_fn(pd, rows, stats=st)
+        _absorb(net, st, counters)
+        return r
+
+    net.backward_packed = logged
+    t0 = time.perf_counter()
+    train(net, packed, verbose=False, seed=seed, **kw)
+    dt = time.perf_counter() - t0
+    tr = 1 - compute_loss(net, packed) / len(packed)
+    te = (1 - compute_loss(net, test_data) / len(test_data)) if test_data else None
+    max_dom = max(counters["dom_dist"]) if counters["dom_dist"] else 0
+    return case_i, seed, variant, tr, te, dt, n_weights, shape, counters, max_dom
+
+
+def run_arch_section(seeds=range(20)):
+    print("=" * 78)
+    print("16. STAGE CHAINS WITH RAW-INPUT SKIPS, AND MASKED OR LAYERS")
+    print("=" * 78)
+    print("  Step 26's cases and seeds, one train() run each, all with the exact")
+    print("  stem-analysis backward. shared/tree as in Step 28. chain k w = stages of")
+    print("  k AND layers of width w closed by a width-1 OR; each later stage reads that")
+    print("  bit plus the raw inputs (+x); the number of stages matches the shared")
+    print("  network's weight count. OR variants: masked OR layers (O) among AND layers")
+    print("  (A), uniform width matched the same way; each has an all-AND twin of the")
+    print("  same shape. Δ test = paired difference vs shared, same seed.")
+    jobs = [(c, s, v) for c in range(len(CHAIN_CASES)) for s in seeds
+            for v in ARCH_VARIANTS]
+    res = _parallel_map(_arch_job, jobs, label="runs")
+    by = {}
+    for c, s, v, tr, te, dt, nw, shape, cnt, md in res:
+        by[(c, s, v)] = (tr, te, dt, nw, shape, cnt, md)
+    print(f"    {'case / variant':26s} {'shape':24s} {'#W':>4s} {'fit':>6s} {'train':>6s}"
+          f" {'test':>13s} {'Δ test':>12s} {'stems':>6s} {'mean d':>6s} {'→out':>6s}"
+          f" {'max dom':>7s} {'s/run':>6s}")
+    for c, (name, *_ ) in enumerate(CHAIN_CASES):
+        print(f"    {name}")
+        for v in ARCH_VARIANTS:
+            rows = [by[(c, s, v)] for s in seeds]
+            fit = sum(r[0] == 1 for r in rows)
+            trm = sum(r[0] for r in rows) / len(rows)
+            if rows[0][1] is not None:
+                m, se = _mean_se([r[1] for r in rows])
+                test = f"{100*m:5.1f} ± {100*se:3.1f}"
+                if v == "shared":
+                    delta = ""
+                else:
+                    dm, dse = _mean_se([by[(c, s, v)][1] - by[(c, s, "shared")][1]
+                                        for s in seeds])
+                    delta = f"{100*dm:+5.1f} ± {100*dse:3.1f}"
+            else:
+                test, delta = "—", ""
+            cnt = _trace_counters()
+            for r in rows:
+                for k_ in ("signals", "stems", "rows", "out"):
+                    cnt[k_] += r[5][k_]
+                for d, x in r[5]["dist"].items():
+                    cnt["dist"][d] = cnt["dist"].get(d, 0) + x
+            md = max(r[6] for r in rows)
+            mean_d = (sum(d * x for d, x in cnt["dist"].items()) / cnt["rows"]
+                      if cnt["rows"] else 0)
+            print(f"      {v:24s} {rows[0][4]:24s} {rows[0][3]:4d} {fit:3d}/{len(rows):<2d}"
+                  f" {100*trm:5.1f}% {test:>13s} {delta:>12s} {_pct(cnt['stems'], cnt['signals']):>6s}"
+                  f" {mean_d:6.2f} {_pct(cnt['out'], cnt['rows']):>6s} {md:7d}"
+                  f" {sum(r[2] for r in rows)/len(rows):6.2f}")
+    print("     #W = learnable weights; fit = runs reaching 100% train. Trace columns are")
+    print("     over training's backward calls (Step 29): stems = % of hidden signals;")
+    print("     mean d = mean distance a traced row's change travels; →out = % of traced")
+    print("     rows reaching the output OR; max dom = largest post-dominator distance of")
+    print("     any stem seen (for chains, at most k+1 by construction).")
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 17. Neck skips: later stages also read earlier stages' bits
+# ─────────────────────────────────────────────────────────────────────────────
+
+NECK_VARIANTS = ["shared", "chain k=1 w=4",
+                 "S=3 D=1", "S=3 D=all", "shared ≈ S=3",
+                 "S=5 D=1", "S=5 D=2", "S=5 D=all", "shared ≈ S=5",
+                 "k=2 S=3 D=1", "k=2 S=3 D=all"]
+
+
+def _neck_spec(n, widths, variant):
+    """Circuit spec, or None for a BooleanNetwork variant."""
+    if variant in ("shared", "shared ≈ S=3", "shared ≈ S=5"):
+        return None
+    if variant == "chain k=1 w=4":
+        return _arch_spec(n, widths, variant)
+    k = 2 if variant.startswith("k=2") else 1
+    S = int(variant.split("S=")[1][0])
+    D = variant.split("D=")[1]
+    return stage_chain_spec(k, S, 4, neck_skip=None if D == "all" else int(D))
+
+
+def _neck_widths(n, widths, variant):
+    """Shared-network widths: the case's, or its first width grown to match
+    the weight count of the S-stage, D=1 chain."""
+    if variant == "shared":
+        return list(widths)
+    S = int(variant.split("S=")[1][0])
+    target = _spec_weights(n, stage_chain_spec(1, S, 4))
+    best = None
+    for w0 in range(2, 64):
+        ws = [w0] + list(widths[1:])
+        cnt = _spec_weights(n, [('and', w, False) for w in ws])
+        if best is None or abs(cnt - target) < best[0]:
+            best = (abs(cnt - target), ws)
+    return best[1]
+
+
+def _traced_run(net, packed, test_data, seed, kw):
+    """Train `net`, logging every stem trace of training's backward calls."""
+    n_weights = len(list(net.all_weight_ids()))
+    counters = _trace_counters()
+    exact_fn = net.backward_packed
+
+    def logged(pd, rows=None):
+        if pd is not packed or rows is None:
+            return exact_fn(pd, rows)
+        st = {"log": [], "set_log": []}
+        r = exact_fn(pd, rows, stats=st)
+        _absorb(net, st, counters)
+        return r
+
+    net.backward_packed = logged
+    t0 = time.perf_counter()
+    train(net, packed, verbose=False, seed=seed, **kw)
+    dt = time.perf_counter() - t0
+    tr = 1 - compute_loss(net, packed) / len(packed)
+    te = (1 - compute_loss(net, test_data) / len(test_data)) if test_data else None
+    return tr, te, dt, n_weights, counters
+
+
+def _neck_job(job):
+    case_i, seed, variant = job
+    name, n, load, widths, kw = CHAIN_CASES[case_i]
+    train_data, test_data = load()
+    packed = PackedData(train_data)
+    spec = _neck_spec(n, widths, variant)
+    if spec is None:
+        ws = _neck_widths(n, widths, variant)
+        net = BooleanNetwork(n, ws, seed=seed)
+        shape = str(ws).replace(" ", "")
+    else:
+        net = Circuit(n, spec, seed=seed)
+        shape = f"{sum(kd == 'or' for kd in net.kinds) + 1} stages"
+    tr, te, dt, nw, cnt = _traced_run(net, packed, test_data, seed, kw)
+    return case_i, seed, variant, tr, te, dt, nw, shape, cnt
+
+
+def _print_traced_table(by, variants, seeds, set_cols=False):
+    print(f"    {'case / variant':24s} {'shape':12s} {'#W':>4s} {'fit':>6s} {'train':>6s}"
+          f" {'test':>13s} {'Δ test':>12s} {'stems':>6s} {'mean d':>6s} {'max d':>5s}"
+          f" {'max dom':>7s} {'→out':>6s}" + (f" {'set':>6s} {'tbl d':>5s}" if set_cols else "")
+          + f" {'s/run':>6s}")
+    for c, (name, *_ ) in enumerate(CHAIN_CASES):
+        print(f"    {name}")
+        for v in variants:
+            rows = [by[(c, s, v)] for s in seeds]
+            fit = sum(r[0] == 1 for r in rows)
+            trm = sum(r[0] for r in rows) / len(rows)
+            if rows[0][1] is not None:
+                m, se = _mean_se([r[1] for r in rows])
+                test = f"{100*m:5.1f} ± {100*se:3.1f}"
+                if v == "shared":
+                    delta = ""
+                else:
+                    dm, dse = _mean_se([by[(c, s, v)][1] - by[(c, s, "shared")][1]
+                                        for s in seeds])
+                    delta = f"{100*dm:+5.1f} ± {100*dse:3.1f}"
+            else:
+                test, delta = "—", ""
+            cnt = _trace_counters()
+            for r in rows:
+                for k_ in ("signals", "stems", "rows", "out", "set", "tables"):
+                    cnt[k_] += r[5][k_]
+                cnt["table_maxd"] = max(cnt["table_maxd"], r[5]["table_maxd"])
+                for key in ("dist", "dom_dist"):
+                    for d, x in r[5][key].items():
+                        cnt[key][d] = cnt[key].get(d, 0) + x
+            mean_d = (sum(d * x for d, x in cnt["dist"].items()) / cnt["rows"]
+                      if cnt["rows"] else 0)
+            max_d = max(cnt["dist"], default=0)
+            max_dom = max(cnt["dom_dist"], default=0)
+            extra = (f" {_pct(cnt['set'], cnt['rows']):>6s} {cnt['table_maxd']:5d}"
+                     if set_cols else "")
+            print(f"      {v:22s} {rows[0][4]:12s} {rows[0][3]:4d} {fit:3d}/{len(rows):<2d}"
+                  f" {100*trm:5.1f}% {test:>13s} {delta:>12s} {_pct(cnt['stems'], cnt['signals']):>6s}"
+                  f" {mean_d:6.2f} {max_d:5d} {max_dom:7d} {_pct(cnt['out'], cnt['rows']):>6s}"
+                  f"{extra} {sum(r[2] for r in rows)/len(rows):6.2f}")
+    print("     Trace columns over training's backward calls: stems = % of hidden")
+    print("     signals traced; mean d / max d = mean and largest distance a traced row")
+    print("     travelled; max dom = largest single-neuron post-dominator distance of")
+    print("     any traced stem; →out = % of traced rows reaching the output OR.")
+
+
+def run_neck_skip_section(seeds=range(20)):
+    print("=" * 78)
+    print("17. NECK SKIPS: LATER STAGES ALSO READ EARLIER STAGES' BITS")
+    print("=" * 78)
+    print("  Stage chains of k AND layers of width 4 closed by a width-1 OR neck;")
+    print("  each later stage's first layer reads the previous neck, the D-1 necks")
+    print("  before it (D=all: every earlier neck) and the raw inputs. 'shared ≈ S=s'")
+    print("  = an ordinary network whose first layer is widened to the weight count")
+    print("  of the s-stage D=1 chain. Step 26's cases and seeds; Δ test = paired vs")
+    print("  shared. Expected trace bound: k+1 layers for D=1; for D≥2 none short of")
+    print("  the output (a neck's paths can alternate between disjoint necks).")
+    jobs = [(c, s, v) for c in range(len(CHAIN_CASES)) for s in seeds
+            for v in NECK_VARIANTS]
+    res = _parallel_map(_neck_job, jobs, label="runs")
+    by = {(c, s, v): tuple(rest) for c, s, v, *rest in res}
+    _print_traced_table(by, NECK_VARIANTS, seeds)
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 18. Wide necks: stages pass on several bits
+# ─────────────────────────────────────────────────────────────────────────────
+
+WIDE_VARIANTS = ["shared",
+                 "k=1 b=1", "k=1 b=2", "k=1 b=4", "k=2 b=2", "k=2 b=4",
+                 "S=3 k=1 b=1", "S=3 k=1 b=2", "S=3 k=1 b=4", "shared ≈ S=3 b=4"]
+
+
+def _wide_spec(n, widths, variant):
+    """Circuit spec, or None for a BooleanNetwork variant. Stages are width
+    4. 'k=K b=B': stage count matched to the case's weights (Step 30);
+    'S=3 ...': exactly 3 stages."""
+    if variant.startswith("shared"):
+        return None
+    k = int(variant.split("k=")[1][0])
+    b = int(variant.split("b=")[1][0])
+    if variant.startswith("S=3"):
+        return stage_chain_spec(k, 3, 4, neck=b)
+    target = 2 * n * widths[0] + sum(2 * a * c for a, c in zip(widths, widths[1:])) + widths[-1]
+    return _matched(n, target, [(S, stage_chain_spec(k, S, 4, neck=b))
+                                for S in range(2, 13)])
+
+
+def _wide_widths(n, widths, variant):
+    if variant == "shared":
+        return list(widths)
+    target = _spec_weights(n, stage_chain_spec(1, 3, 4, neck=4))
+    spec = _matched(n, target, [(w0, [('and', w, False) for w in [w0] + list(widths[1:])])
+                                for w0 in range(2, 64)])
+    return [s[1] for s in spec]
+
+
+def _wide_job(job):
+    case_i, seed, variant = job
+    name, n, load, widths, kw = CHAIN_CASES[case_i]
+    train_data, test_data = load()
+    packed = PackedData(train_data)
+    spec = _wide_spec(n, widths, variant)
+    if spec is None:
+        ws = _wide_widths(n, widths, variant)
+        net = BooleanNetwork(n, ws, seed=seed)
+        shape = str(ws).replace(" ", "")
+    else:
+        net = Circuit(n, spec, seed=seed)
+        shape = f"{sum(kd == 'or' for kd in net.kinds) + 1} stages"
+    tr, te, dt, nw, cnt = _traced_run(net, packed, test_data, seed, kw)
+    return case_i, seed, variant, tr, te, dt, nw, shape, cnt
+
+
+def run_wide_neck_section(seeds=range(20)):
+    print("=" * 78)
+    print("18. WIDE NECKS: STAGES PASS ON SEVERAL BITS")
+    print("=" * 78)
+    print("  Stage chains of k AND layers of width 4 closed by an OR neck of b bits;")
+    print("  the next stage reads the b bits and the raw inputs. 'k=K b=B': stage")
+    print("  count matched to the case's weights (as Step 30); 'S=3': three stages;")
+    print("  'shared ≈ S=3 b=4' = the case's network, first layer widened to that")
+    print("  chain's weights. Each neck is a cut: a trace reaching it with several")
+    print("  bits changed settles from the exact effect of flipping that set, so the")
+    print("  bound is k+1 layers for any b. set = % of traced rows settled on a set")
+    print("  of ≥2 bits; tbl d = longest trace made to build those set effects.")
+    jobs = [(c, s, v) for c in range(len(CHAIN_CASES)) for s in seeds
+            for v in WIDE_VARIANTS]
+    res = _parallel_map(_wide_job, jobs, label="runs")
+    by = {(c, s, v): tuple(rest) for c, s, v, *rest in res}
+    _print_traced_table(by, WIDE_VARIANTS, seeds, set_cols=True)
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 19. A hand-built exact MONK-2 chain: representation vs search
+# ─────────────────────────────────────────────────────────────────────────────
+
+HB_FLIPS = [0, 1, 2, 4, 8, 16, 32, 64]
+HB_PROBES = [("chain k=1 w=4 b=2 (S=2)", lambda: stage_chain_spec(1, 2, 4, neck=2)),
+             ("chain k=1 w=4 b=4 (S=2)", lambda: stage_chain_spec(1, 2, 4, neck=4)),
+             ("chain k=1 w=4 b=4 (S=3)", lambda: stage_chain_spec(1, 3, 4, neck=4)),
+             ("chain k=1 w=6 b=3 (S=2)", lambda: stage_chain_spec(1, 2, 6, neck=3)),
+             ("shared [8,4,4]",          None)]
+
+
+def _hb_job(job):
+    from monk2_handbuilt import handbuilt_monk2, perturbed, SPEC
+    kind, arg, seed = job
+    train_data, test_data = load_monks(2)
+    if kind == "random":
+        net = Circuit(17, SPEC, seed=seed)
+        data, kw = train_data, {"max_stuck": 50}
+    elif kind == "perturbed":
+        net = perturbed(handbuilt_monk2(), arg, random.Random(1000 + seed))
+        data, kw = train_data, {"max_stuck": 50}
+    else:                                   # representability probe on all 432
+        name, make = HB_PROBES[arg]
+        net = (BooleanNetwork(17, [8, 4, 4], seed=seed) if make is None
+               else Circuit(17, make(), seed=seed))
+        data, kw = test_data, {"max_stuck": 200, "max_steps": 2000}
+    start = (1 - compute_loss(net, train_data) / len(train_data),
+             1 - compute_loss(net, test_data) / len(test_data))
+    t0 = time.perf_counter()
+    train(net, PackedData(data), verbose=False, seed=seed, **kw)
+    dt = time.perf_counter() - t0
+    tr = 1 - compute_loss(net, train_data) / len(train_data)
+    te = 1 - compute_loss(net, test_data) / len(test_data)
+    same = None
+    if kind == "perturbed":
+        same = net.get_state() == handbuilt_monk2().get_state()
+    return kind, arg, seed, start, tr, te, dt, same
+
+
+def run_handbuilt_section(seeds=range(20)):
+    print("=" * 78)
+    print("19. A HAND-BUILT EXACT MONK-2 CHAIN: REPRESENTATION VS SEARCH")
+    print("=" * 78)
+    print("  monk2_handbuilt.py sets by hand a 2-stage chain (k=1, width 6, 3-bit")
+    print("  neck carrying the pair XORs X12, X34, X56; 486 weights) that is exact on")
+    print("  all 432 MONK-2 inputs. A: train() from random starts in that shape;")
+    print("  B: from the hand-built net with n random safe flips (20 draws each);")
+    print("  both on the 169 training rows, max_stuck=50 as in Steps 26-32.")
+    print("  C: representability probe — train on all 432 inputs (max_stuck=200,")
+    print("  max_steps=2000); any 100% fit proves the shape can express MONK-2.")
+    jobs = ([("random", None, s) for s in seeds]
+            + [("perturbed", f, s) for f in HB_FLIPS for s in seeds]
+            + [("probe", i, s) for i in range(len(HB_PROBES)) for s in seeds])
+    res = _parallel_map(_hb_job, jobs, label="runs")
+    groups = {}
+    for kind, arg, seed, start, tr, te, dt, same in res:
+        groups.setdefault((kind, arg), []).append((start, tr, te, dt, same))
+
+    def line(label, rows, show_same=False):
+        fit = sum(r[1] == 1 for r in rows)
+        m_tr = sum(r[1] for r in rows) / len(rows)
+        m_te, se = _mean_se([r[2] for r in rows])
+        st_tr = sum(r[0][0] for r in rows) / len(rows)
+        st_te = sum(r[0][1] for r in rows) / len(rows)
+        extra = f" {sum(bool(r[4]) for r in rows):5d}/{len(rows)}" if show_same else ""
+        print(f"    {label:28s} {100*st_tr:6.1f}% {100*st_te:6.1f}%  {fit:3d}/{len(rows):<3d}"
+              f" {100*m_tr:6.1f}% {100*m_te:6.1f} ± {100*se:3.1f}"
+              f" {sum(r[3] for r in rows)/len(rows):6.2f}{extra}")
+
+    hdr = (f"    {'':28s} {'start':>7s} {'start':>7s}  {'fit':>7s} {'train':>7s}"
+           f" {'test':>12s} {'s/run':>6s}")
+    print("\n  A. Random starts, hand-built shape (train acc. / test acc.)")
+    print(hdr)
+    line("random init", groups[("random", None)])
+    print("\n  B. Starting from the hand-built net, n safe flips")
+    print(hdr + f" {'back to hand-built':>18s}")
+    for f in HB_FLIPS:
+        line(f"{f} flips", groups[("perturbed", f)], show_same=True)
+    print("\n  C. Representability probe: trained on all 432 inputs (fit = exact on all 432)")
+    print(hdr)
+    for i, (name, _) in enumerate(HB_PROBES):
+        line(name, groups[("probe", i)])
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 20. SAT: which shapes can represent MONK-2 exactly?
+# ─────────────────────────────────────────────────────────────────────────────
+
+SAT_TIME_LIMIT = 600
+
+
+def _sat_shapes():
+    """(label, k, S, w, b, spec): every stage chain up to 540 weights
+    (k = 1, 2; 1-4 stages; width 2-8; necks of 1-4 bits), the 2-bit-neck
+    series at widths 4-8, and the shared networks of Steps 26-32."""
+    shapes, seen = [], set()
+
+    def add(label, key, spec):
+        if key not in seen:
+            seen.add(key)
+            shapes.append((label, key, spec))
+
+    for k in (1, 2):
+        for S in (1, 2, 3, 4):
+            if S == 1 and k == 2:
+                continue
+            for w in range(2, 9):
+                for b in ((1, 2, 3, 4) if S > 1 else (None,)):
+                    spec = stage_chain_spec(k, S, w, neck=b or 1)
+                    if _spec_weights(17, spec) <= 540:
+                        label = (f"flat w={w}" if S == 1 else f"chain k={k} S={S} w={w} b={b}")
+                        add(label, (k, S, w, b), spec)
+    for w in range(4, 9):
+        add(f"chain k=1 S=2 w={w} b=2", (1, 2, w, 2), stage_chain_spec(1, 2, w, neck=2))
+    for ws in ([8, 4], [8, 4, 4]):
+        add(f"shared {ws}".replace(" ", "").replace("shared", "shared "), tuple(ws),
+            [('and', w, False) for w in ws])
+    return shapes
+
+
+def run_sat_section(time_limit=SAT_TIME_LIMIT, processes=12):
+    print("=" * 78)
+    print("20. SAT: WHICH SHAPES CAN REPRESENT MONK-2 EXACTLY?")
+    print("=" * 78)
+    try:
+        import pysat  # noqa: F401
+    except ImportError:
+        print("  skipped: needs python-sat (installed in the project's .venv:")
+        print("  run with .venv/bin/python)")
+        return
+    from sat_repr import solve_many, monk2_solve
+    print("  sat_repr.monk2_solve: exact reduction to the 64 inputs with every")
+    print("  non-first attribute at its second value, i.e. to 6 input bits; SAT")
+    print("  answers are lifted back and checked on all 432 inputs; UNSAT is a")
+    print(f"  proof. CaDiCaL 1.9.5, {time_limit} s per shape; TIMEOUT = undecided.")
+    shapes = _sat_shapes()
+    jobs = sorted(((label, monk2_solve, spec) for label, _, spec in shapes),
+                  key=lambda j: _spec_weights(17, j[2]))
+    t0 = time.perf_counter()
+
+    def done(key, res):
+        print(f"    [{time.perf_counter() - t0:6.0f}s] {key}: {res[0]}", flush=True)
+
+    res = solve_many(jobs, time_limit, processes, on_done=done)
+    print()
+    print(f"    {'shape':28s} {'#W':>4s}  {'verdict':8s} {'time s':>7s} {'set':>4s}")
+    for label, _, spec in sorted(shapes, key=lambda s: (_spec_weights(17, s[2]), s[0])):
+        verdict, state, info = res[label]
+        t = info.get("solve_s", 0)
+        set_w = info.get("set_weights", "")
+        print(f"    {label:28s} {_spec_weights(17, spec):4d}  {verdict:8s} {t:7.1f} {set_w!s:>4s}")
+    print("     set = weights switched on in the solver's network (not minimized).")
+    print()
+    return res
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 21. Better search on MONK-2: diagnosis, tabu, annealing, mask rewrites
+# ─────────────────────────────────────────────────────────────────────────────
+
+SEARCH_SHAPES = [
+    ("chain k=2 S=2 w=4 b=2", lambda: stage_chain_spec(2, 2, 4, neck=2)),
+    ("chain k=2 S=2 w=4 b=4", lambda: stage_chain_spec(2, 2, 4, neck=4)),
+    ("chain k=1 S=3 w=4 b=2", lambda: stage_chain_spec(1, 3, 4, neck=2)),
+    ("chain k=1 S=3 w=4 b=4", lambda: stage_chain_spec(1, 3, 4, neck=4)),
+    ("hand-built shape (w=6 b=3)", lambda: stage_chain_spec(1, 2, 6, neck=3)),
+    ("shared [8,4,4]", lambda: [('and', 8, False), ('and', 4, False), ('and', 4, False)]),
+]
+SEARCH_METHODS = ["train() ×6 restarts", "tabu", "anneal", "rewrite"]
+
+
+def _search_job(job):
+    import search
+    shape_i, method, seed = job
+    name, make = SEARCH_SHAPES[shape_i]
+    train_data, test_data = load_monks(2)
+    pd = PackedData(train_data)
+    new = lambda s: Circuit(17, make(), seed=s)
+    if method == "diagnose":
+        net = new(seed)
+        t0 = time.perf_counter()
+        train(net, pd, verbose=False, seed=seed, max_stuck=50)
+        dt = time.perf_counter() - t0
+        d = search.diagnose(net, pd, seed=seed)
+        d["time_s"] = dt
+        return shape_i, method, seed, d
+    if method == "train() ×6 restarts":
+        net, r = search.restarted_train(new, pd, 6, seed=seed, max_stuck=50)
+    else:
+        net = new(seed)
+        if method == "tabu":
+            r = search.tabu_search(net, pd, kick_draw='shuffle', max_steps=100000, seed=seed)
+        elif method == "anneal":
+            r = search.anneal(net, pd, max_steps=400000, seed=seed,
+                              c_start=8, c_end=100, cycles=1)
+        else:
+            r = search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=30000, seed=seed,
+                                      kick=4, patience=100)
+    r["train"] = 1 - compute_loss(net, train_data) / len(train_data)
+    r["test"] = 1 - compute_loss(net, test_data) / len(test_data)
+    return shape_i, method, seed, r
+
+
+def run_search_section(seeds=range(20)):
+    print("=" * 78)
+    print("21. BETTER SEARCH ON MONK-2: DIAGNOSIS, TABU, ANNEALING, MASK REWRITES")
+    print("=" * 78)
+    print("  Shapes: Step 32's width-4 chains that Step 34 proved can represent MONK-2,")
+    print("  the Step 33 hand-built shape, and shared [8,4,4] (also representable).")
+    print("  169 training rows; 'fit' = exact on all of them. Budgets ≈ 60 s a run,")
+    print("  counted in moves: train() 6 restarts (max_stuck=50), tabu 100k steps,")
+    print("  annealing 400k proposals (c = 8→100), rewrites 30k steps (kick 4).")
+    jobs = ([(i, "diagnose", s) for i in range(len(SEARCH_SHAPES)) for s in seeds]
+            + [(i, m, s) for i in range(len(SEARCH_SHAPES)) for m in SEARCH_METHODS
+               for s in seeds])
+    res = _parallel_map(_search_job, jobs, label="runs")
+    by = {}
+    for i, m, s, r in res:
+        by.setdefault((i, m), []).append(r)
+
+    print("\n  A. Where one train() run (max_stuck=50) stops: diagnosis of its final state")
+    print(f"    {'shape':28s} {'loss':>5s} {'impr.':>6s} {'Δ=0 chg':>8s} {'Δ=0 silent':>10s}"
+          f" {'impr. pairs':>11s} {'any pair':>8s} {'walks exit':>10s} {'steps':>6s}")
+    for i, (name, _) in enumerate(SEARCH_SHAPES):
+        rs = by[(i, "diagnose")]
+        n = len(rs)
+        mean = lambda k: sum(r[k] for r in rs) / n
+        ex = [r["exit_steps"] for r in rs if r["exit_steps"] is not None]
+        print(f"    {name:28s} {mean('loss'):5.1f} {mean('improving'):6.1f}"
+              f" {mean('neutral_changing'):8.1f} {mean('neutral_silent'):10.1f}"
+              f" {mean('improving_pairs'):11.1f} {sum(r['improving_pairs'] > 0 for r in rs):5d}/{n}"
+              f" {100 * sum(r['exits'] for r in rs) / (10 * n):9.0f}%"
+              f" {sum(ex) / len(ex) if ex else float('nan'):6.1f}")
+    print("     impr. = improving single flips; Δ=0 chg / silent = safe flips that keep")
+    print("     the loss and do / don't change some output; impr. pairs = improving")
+    print("     pairs (exhaustive), any pair = runs with at least one; walks exit = share")
+    print("     of 10 random Δ=0 walks (≤200 steps) reaching an improving flip, steps =")
+    print("     their mean length.")
+
+    print("\n  B. Exact fits (of 20 seeds) and effort")
+    print(f"    {'shape / method':34s} {'fit':>6s} {'train':>7s} {'test':>13s}"
+          f" {'moves to fit':>13s} {'s to fit':>9s} {'s/run':>6s}")
+    for i, (name, _) in enumerate(SEARCH_SHAPES):
+        print(f"    {name}")
+        for m in SEARCH_METHODS:
+            rs = by[(i, m)]
+            fits = [r for r in rs if r["fit"]]
+            tr = sum(r["train"] for r in rs) / len(rs)
+            te, se = _mean_se([r["test"] for r in rs])
+            med = lambda xs: sorted(xs)[len(xs) // 2] if xs else None
+            ms = med([r["fit_step"] for r in fits])
+            ts = med([r["fit_s"] for r in fits])
+            print(f"      {m:32s} {len(fits):3d}/{len(rs):<2d} {100*tr:6.1f}%"
+                  f" {100*te:5.1f} ± {100*se:3.1f} {ms if ms is not None else '—':>13}"
+                  f" {(f'{ts:.1f}' if ts is not None else '—'):>9s}"
+                  f" {sum(r['time_s'] for r in rs) / len(rs):6.1f}")
+    print("     moves to fit / s to fit: medians over the runs that fit (train(): restarts")
+    print("     used). s/run: mean wall time, fits included (they stop early).")
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 22. Rewrites at scale: cost per step, the backward pass under fan-out,
+#     and accuracy on tasks larger than MONK's
+# ─────────────────────────────────────────────────────────────────────────────
+
+SCALE_SECS = 20          # rewrite run per cost point (A)
+SCALE_CAP = 240          # wall-time cap per accuracy run, both methods (C)
+
+# (A) one axis varied at a time from the base: 64 inputs, student [32,16],
+# 2,000 training rows of a [16,8] teacher.
+SCALE_AXES = [
+    ("rows", [500, 2000, 8000, 32000]),
+    ("width", [8, 16, 32, 64, 128]),
+    ("depth", [2, 3, 4, 6]),
+    ("inputs", [32, 64, 128, 256, 512]),
+]
+
+# (C) name, task, size, train rows, test rows (None = rest of domain), student
+SCALE_TASKS = [
+    ("11-mux", "mux", 3, 256, None, [8]),
+    ("11-mux", "mux", 3, 256, None, [16, 8]),
+    ("20-mux", "mux", 4, 2000, 10000, [16]),
+    ("20-mux", "mux", 4, 2000, 10000, [32, 16]),
+    ("20-mux", "mux", 4, 8000, 10000, [32, 16]),
+    ("37-mux", "mux", 5, 8000, 10000, [32]),
+    ("37-mux", "mux", 5, 8000, 10000, [64, 32]),
+    ("37-mux", "mux", 5, 32000, 10000, [64, 32]),
+    ("teacher 64 in [16,8]", "teacher", 64, 1000, 5000, [16, 8]),
+    ("teacher 64 in [16,8]", "teacher", 64, 1000, 5000, [32, 16]),
+    ("teacher 64 in [16,8]", "teacher", 64, 4000, 5000, [32, 16]),
+    ("teacher 128 in [32,16]", "teacher", 128, 4000, 5000, [32, 16]),
+    ("teacher 128 in [32,16]", "teacher", 128, 4000, 5000, [64, 32]),
+]
+
+
+def _scale_data(kind, size, n_train, n_test, seed):
+    import tasks
+    if kind == "mux":
+        if n_test is None:
+            n_test = 2 ** (size + 2 ** size) - n_train
+        tr, te = tasks.multiplexer(size, n_train, n_test, seed=seed)
+        return size + 2 ** size, tr, te
+    widths = [16, 8] if size <= 64 else [32, 16]
+    tr, te, _ = tasks.teacher_task(size, widths, n_train, n_test, seed=seed)
+    return size, tr, te
+
+
+def _students(widths):
+    return [('and', w, False) for w in widths]
+
+
+def _scale_cost_job(job):
+    import search
+    axis, value, seed = job
+    n, rows, widths = 64, 2000, [32, 16]
+    if axis == "rows":
+        rows = value
+    elif axis == "width":
+        widths = [value, max(1, value // 2)]
+    elif axis == "depth":
+        widths = [32] * (value - 1) + [16]
+    else:
+        n = value
+    _, tr, _ = _scale_data("teacher", n, rows, 10, seed)
+    pd = PackedData(tr)
+    net = Circuit(n, _students(widths), seed=seed)
+    p = {}
+    t0 = time.perf_counter()
+    r = search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=10 ** 9, seed=seed, kick=4,
+                              patience=100, max_time=SCALE_SECS, profile=p)
+    total = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    brute = search.brute_sensitivities(net, pd)
+    t_brute = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    exact = net.neuron_sensitivities(pd)[0] == brute
+    t_back = time.perf_counter() - t0
+    st = p["steps"]
+    return axis, value, seed, {
+        "ms_step": 1e3 * total / st, "ms_sens": 1e3 * p["sens_s"] / st,
+        "ms_masks": 1e3 * p["masks_s"] / st, "scored": p.get("scored", 0) / st,
+        "stems": p.get("stems", 0) / max(1, p.get("signals", 0)),
+        "train": 1 - r["best"] / len(tr), "exact": exact,
+        "ms_brute": 1e3 * t_brute, "ms_back": 1e3 * t_back}
+
+
+def _stress_job(job):
+    import search
+    import tasks
+    w, d, seed = job
+    pd = PackedData(tasks.random_rows(32, 2000, seed=seed))
+    net = tasks.sparse_net(32, [16] + [w] * d + [4], fanin=2, seed=seed, outputs=1)
+    reps = 3
+    t0 = time.perf_counter()
+    for _ in range(reps):
+        net._forward_cache(pd)
+    t_fwd = (time.perf_counter() - t0) / reps
+    t0 = time.perf_counter()
+    for _ in range(reps):
+        net._consumers()
+        [[[i for i in range(L.input_width) if L.W[i][j]] for j in range(L.output_width)]
+         for L in net.layers]
+    t_scan = (time.perf_counter() - t0) / reps
+    st = {}
+    t0 = time.perf_counter()
+    for _ in range(reps):
+        sens = net.neuron_sensitivities(pd, st)[0]
+    t_back = (time.perf_counter() - t0) / reps
+    n_neur = sum(net.layer_widths)
+    exact, t_brute = None, None
+    if n_neur <= 1100:
+        t0 = time.perf_counter()
+        exact = search.brute_sensitivities(net, pd) == sens
+        t_brute = time.perf_counter() - t0
+    cons = net._consumers()
+    fan = [len(cons[k][q]) for k in range(len(net.layers) - 1) for q in range(net.layer_widths[k])]
+    return w, d, seed, {
+        "neurons": n_neur, "fanout": sum(fan) / len(fan), "maxfan": max(fan),
+        "stems": st.get("stems", 0) / max(1, st.get("signals", 0)),
+        "levels": st.get("levels", 0) / max(1, st.get("stems", 0)),
+        "live": sum(x != 0 for l in sens for x in l),
+        "ms_back": 1e3 * t_back, "ms_dense": 1e3 * (t_fwd + t_scan),
+        "ms_brute": None if t_brute is None else 1e3 * t_brute, "exact": exact}
+
+
+def _scale_acc_job(job):
+    import search
+    i, method, seed = job
+    name, kind, size, n_train, n_test, widths = SCALE_TASKS[i]
+    n, tr, te = _scale_data(kind, size, n_train, n_test, seed)
+    pd = PackedData(tr)
+    net = Circuit(n, _students(widths), seed=seed)
+    t0 = time.perf_counter()
+    if method == "rewrite":
+        r = search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=10 ** 9, seed=seed, kick=4,
+                                  patience=100, max_time=SCALE_CAP)
+        steps = r["steps"]
+    else:
+        train(net, pd, verbose=False, seed=seed, max_stuck=50, max_steps=10 ** 6,
+              max_time=SCALE_CAP)
+        steps = None
+    dt = time.perf_counter() - t0
+    err = search.errors_mask(net, pd).bit_count()
+    return i, method, seed, {
+        "train": 1 - err / len(tr), "fit": err == 0,
+        "test": 1 - compute_loss(net, PackedData(te)) / len(te),
+        "time_s": dt, "steps": steps,
+        "fit_s": r["fit_s"] if method == "rewrite" else None}
+
+
+def run_scale_section(seeds=range(5)):
+    print("=" * 78)
+    print("22. REWRITES AT SCALE: COST, FAN-OUT, AND TASKS LARGER THAN MONK'S")
+    print("=" * 78)
+
+    print(f"\n  A. Cost of a rewrite step during real runs ({SCALE_SECS} s each, 2 seeds)")
+    print("     Base: 64 inputs, student [32,16], 2,000 rows of a random [16,8]")
+    print("     teacher; one axis varied at a time. 8 runs in parallel.")
+    jobs = [(a, v, s) for a, vs in SCALE_AXES for v in vs for s in (0, 1)]
+    res = _parallel_map(_scale_cost_job, jobs, processes=8, label="cost runs")
+    by = {}
+    for a, v, s, r in res:
+        by.setdefault((a, v), []).append(r)
+    print(f"    {'axis':7s} {'value':>6s} {'ms/step':>8s} {'backward':>9s} {'masks':>8s}"
+          f" {'scored':>7s} {'ms/neur':>8s} {'stems':>6s} {'train':>6s}"
+          f" {'exact':>6s} {'brute/back':>11s}")
+    for a, vs in SCALE_AXES:
+        for v in vs:
+            rs = by[(a, v)]
+            m = lambda k: sum(r[k] for r in rs) / len(rs)
+            print(f"    {a:7s} {v:6d} {m('ms_step'):8.2f} {m('ms_sens'):9.2f} {m('ms_masks'):8.2f}"
+                  f" {m('scored'):7.1f} {m('ms_masks') / max(m('scored'), 1e-9):8.3f}"
+                  f" {100 * m('stems'):5.1f}% {100 * m('train'):5.1f}%"
+                  f" {str(all(r['exact'] for r in rs)):>6s} {m('ms_brute') / m('ms_back'):10.1f}×")
+    print("     backward / masks: ms per step in the exact backward pass (it includes")
+    print("     the forward pass) and in the greedy mask searches; scored: neurons with")
+    print("     a nonzero sensitivity, whose masks are searched; ms/neur: mask search")
+    print("     per scored neuron; stems: share of signals whose flip reaches two live")
+    print("     readers on some row (traced); train: best accuracy reached; exact: the")
+    print("     backward pass equals brute-force re-simulation on the final net;")
+    print("     brute/back: how much slower brute force is.")
+
+    print("\n  B. The backward pass under fan-out and depth: random live AND/OR nets")
+    print("     (fan-in 2, layers [16, w × d, 4], output reads one neuron, 32 inputs,")
+    print("     2,000 rows, 3 seeds).")
+    jobs = [(w, d, s) for w in (8, 32, 128, 512) for d in (2, 4, 8) for s in range(3)]
+    res = _parallel_map(_stress_job, jobs, processes=8, label="nets")
+    by = {}
+    for w, d, s, r in res:
+        by.setdefault((w, d), []).append(r)
+    print(f"    {'w':>4s} {'d':>2s} {'neurons':>8s} {'fan-out':>8s} {'max':>5s} {'stems':>6s}"
+          f" {'levels':>7s} {'live':>5s} {'backward':>9s} {'dense':>6s} {'brute':>10s} {'exact':>6s}")
+    for (w, d), rs in by.items():
+        m = lambda k: sum(r[k] for r in rs) / len(rs)
+        br = [r["ms_brute"] for r in rs if r["ms_brute"] is not None]
+        ex = [r["exact"] for r in rs if r["exact"] is not None]
+        print(f"    {w:4d} {d:2d} {rs[0]['neurons']:8d} {m('fanout'):8.1f} {max(r['maxfan'] for r in rs):5d}"
+              f" {100 * m('stems'):5.1f}% {m('levels'):7.1f} {m('live'):5.0f}"
+              f" {m('ms_back'):7.1f}ms {100 * m('ms_dense') / m('ms_back'):5.0f}%"
+              f" {(f'{sum(br) / len(br):8.0f}ms' if br else '—'):>10s}"
+              f" {(str(all(ex)) if ex else '—'):>6s}")
+    print("     fan-out: mean readers per hidden neuron (max: the largest); stems: share")
+    print("     of signals traced; levels: layers traced per stem; live: neurons with a")
+    print("     nonzero sensitivity; dense: share of the backward time spent scanning")
+    print("     the dense weight lists (forward pass, readers, required literals).")
+
+    print(f"\n  C. Accuracy on larger tasks: rewrites vs train() (max_stuck=50), both")
+    print(f"     capped at {SCALE_CAP} s of wall time, {len(list(seeds))} seeds (data and init).")
+    jobs = [(i, m, s) for i in range(len(SCALE_TASKS)) for m in ("train()", "rewrite")
+            for s in seeds]
+    jobs.sort(key=lambda j: (SCALE_TASKS[j[0]][3], j[1] == "train()"), reverse=True)
+    res = _parallel_map(_scale_acc_job, jobs, label="runs")
+    by = {}
+    for i, m, s, r in res:
+        by.setdefault((i, m), []).append(r)
+    print(f"    {'task':24s} {'rows':>6s} {'student':>9s} {'method':8s} {'fit':>4s}"
+          f" {'train':>6s} {'test':>13s} {'s/run':>6s} {'s to fit':>8s}")
+    for i, (name, kind, size, n_train, n_test, widths) in enumerate(SCALE_TASKS):
+        for m in ("train()", "rewrite"):
+            rs = by[(i, m)]
+            te, se = _mean_se([r["test"] for r in rs])
+            fs = sorted(r["fit_s"] for r in rs if r["fit_s"] is not None)
+            print(f"    {name if m == 'train()' else '':24s} {(n_train if m == 'train()' else ''):>6}"
+                  f" {(str(widths) if m == 'train()' else ''):>9s} {m:8s}"
+                  f" {sum(r['fit'] for r in rs):2d}/{len(rs)}"
+                  f" {100 * sum(r['train'] for r in rs) / len(rs):5.1f}%"
+                  f" {100 * te:5.1f} ± {100 * se:3.1f}"
+                  f" {sum(r['time_s'] for r in rs) / len(rs):6.0f}"
+                  f" {(f'{fs[len(fs) // 2]:.0f}' if fs else '—'):>8s}")
+    print("     11-mux test = the other 1,792 rows of its domain; other tests are")
+    print("     disjoint random rows. s to fit: median over rewrite runs that fit.")
+    run_scale_density_section()
+
+
+def _density_job(job):
+    import search
+    n, dens, seed = job
+    _, tr, te = _scale_data("teacher", n, 4000, 5000, seed)
+    pd = PackedData(tr)
+    net = Circuit(n, _students([32, 16]), seed=seed, density=dens)
+    p = {}
+    r = search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=10 ** 9, seed=seed, kick=4,
+                              patience=100, max_time=60, profile=p)
+    return n, dens, seed, {"train": 1 - r["best"] / len(tr),
+                           "test": 1 - compute_loss(net, PackedData(te)) / len(te),
+                           "scored": p.get("scored", 0) / p["steps"]}
+
+
+def run_scale_density_section():
+    print("\n  D. Many inputs: the default init (density 0.05) against density 3/n")
+    print("     (teacher [16,8] or [32,16], 4,000 rows, student [32,16], 60 s, 2 seeds).")
+    jobs = [(n, d, s) for n in (128, 256, 512) for d in (0.05, 3 / n) for s in (0, 1)]
+    res = _parallel_map(_density_job, jobs, processes=12, label="runs")
+    print(f"    {'inputs':>6s} {'density':>8s} {'train':>12s} {'test':>12s} {'scored/step':>12s}")
+    for k in range(0, len(res), 2):
+        (n, d, _, a), (_, _, _, b) = res[k], res[k + 1]
+        print(f"    {n:6d} {d:8.4f} {100 * a['train']:5.1f} {100 * b['train']:5.1f}"
+              f" {100 * a['test']:5.1f} {100 * b['test']:5.1f}"
+              f" {a['scored']:5.1f} {b['scored']:5.1f}")
+    print("     two seeds per cell. At density 0.05 a first-layer AND over 512 inputs")
+    print("     starts with about 51 literals: always 0, so no neuron has a sensitivity.")
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 23. Speed: sparse weight lists, bound-pruned and vectorized mask search,
+#     against the Step 36 code (loaded from git), results identical
+# ─────────────────────────────────────────────────────────────────────────────
+
+SPEED_REF_COMMIT = "1bd72be"           # Step 36
+_SPEED_REFS = {}
+
+
+def _speed_reference(commit=None):
+    """circuits.py and search.py as of `commit` (default SPEED_REF_COMMIT),
+    imported as circuits_ref / search_ref (search_ref uses circuits_ref)."""
+    import importlib
+    import os
+    import subprocess
+    import sys
+    import tempfile
+    commit = commit or SPEED_REF_COMMIT
+    if commit not in _SPEED_REFS:
+        here = os.path.dirname(os.path.abspath(__file__))
+        d = tempfile.mkdtemp(prefix=f"boolnet_{commit}_")
+        show = lambda f: subprocess.run(["git", "-C", here, "show", f"{commit}:{f}"],
+                                        check=True, capture_output=True, text=True).stdout
+        tag = commit.replace("-", "_")
+        cname, sname = f"circuits_{tag}", f"search_{tag}"
+        with open(os.path.join(d, cname + ".py"), "w") as fh:
+            fh.write(show("circuits.py"))
+        with open(os.path.join(d, sname + ".py"), "w") as fh:
+            fh.write(show("search.py").replace("from circuits import", f"from {cname} import"))
+        sys.path.insert(0, d)
+        _SPEED_REFS[commit] = (importlib.import_module(cname), importlib.import_module(sname))
+    return _SPEED_REFS[commit]
+
+
+def _tmin(fn, reps):
+    best = float("inf")
+    for _ in range(reps):
+        t = time.perf_counter()
+        fn()
+        best = min(best, time.perf_counter() - t)
+    return best
+
+
+def _ref_copy(net):
+    circuits_ref, _ = _speed_reference()
+    ref = circuits_ref.Circuit(net.n_inputs, net.spec, seed=0)
+    ref.set_state(net.get_state())
+    return ref
+
+
+def _speed_point(job):
+    """One Step 36 cost point: both versions from the same mid-run state."""
+    import search
+    _, search_ref = _speed_reference()
+    axis, value = job
+    n, rows, widths = 64, 2000, [32, 16]
+    if axis == "rows":
+        rows = value
+    elif axis == "width":
+        widths = [value, max(1, value // 2)]
+    elif axis == "depth":
+        widths = [32] * (value - 1) + [16]
+    else:
+        n = value
+    _, tr, _ = _scale_data("teacher", n, rows, 10, 0)
+    pd = PackedData(tr)
+    dens = 3 / n if n >= 256 else DEFAULT_DENSITY        # Step 36 D: live start
+    net = Circuit(n, _students(widths), seed=0, density=dens)
+    search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=30 if len(widths) > 4 else 100,
+                          seed=0, kick=4, patience=100)
+    ref = _ref_copy(net)
+    out = {"b_old": _tmin(lambda: ref.neuron_sensitivities(pd), 5),
+           "b_new": _tmin(lambda: net.neuron_sensitivities(pd), 5),
+           "d_old": _tmin(lambda: ref.backward_packed(pd), 2),
+           "d_new": _tmin(lambda: net.backward_packed(pd), 2)}
+    loss = search.errors_mask(net, pd).bit_count()
+    c_old = search_ref.rewrite_cache(ref, pd)
+    c_new = search.rewrite_cache(net, pd)
+
+    def old_masks():
+        for k, j in search_ref._neurons(ref):
+            search_ref.best_rewrite(ref, pd, k, j, c_old)
+
+    def new_masks():
+        c_new[4].clear()
+        search.best_rewrite_step(net, pd, loss, c_new)
+
+    out["m_old"], out["m_new"] = _tmin(old_masks, 3), _tmin(new_masks, 3)
+    S = 60
+    t = time.perf_counter()
+    ro = search_ref.rewrite_search(ref, pd, max_steps=S, seed=1, kick=4, patience=100)
+    t_old = time.perf_counter() - t
+    p = {}
+    t = time.perf_counter()
+    rn = search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=S, seed=1, kick=4, patience=100, profile=p)
+    t_new = time.perf_counter() - t
+    out["same"] = (net.get_state() == ref.get_state() and rn["steps"] == ro["steps"]
+                   and rn["best"] == ro["best"])
+    out["s_old"], out["s_new"] = t_old / rn["steps"], t_new / rn["steps"]
+    for key in ("sens_s", "masks_s", "kick_s"):
+        out[key] = p.get(key, 0) / t_new
+    return axis, value, out
+
+
+def _speed_stress(job):
+    import tasks
+    w, d = job
+    pd = PackedData(tasks.random_rows(32, 2000, seed=0))
+    net = tasks.sparse_net(32, [16] + [w] * d + [4], fanin=2, seed=0, outputs=1)
+    ref = _ref_copy(net)
+    return w, d, {"b_old": _tmin(lambda: ref.neuron_sensitivities(pd), 3),
+                  "b_new": _tmin(lambda: net.neuron_sensitivities(pd), 3),
+                  "f_old": _tmin(lambda: ref.forward_packed(pd), 3),
+                  "f_new": _tmin(lambda: net.forward_packed(pd), 3),
+                  "same": ref.neuron_sensitivities(pd)[0] == net.neuron_sensitivities(pd)[0]}
+
+
+def _speed_identity_job(job):
+    """Old and new code from the same seed: same passes, same rewrite run."""
+    import search
+    circuits_ref, search_ref = _speed_reference()
+    name, seed = job
+    if name == "monk2":
+        n, spec, pd = 17, stage_chain_spec(1, 3, 4, neck=4), PackedData(load_monks(2)[0])
+    elif name == "teacher":
+        _, tr, _ = _scale_data("teacher", 64, 2000, 10, seed)
+        n, spec, pd = 64, [('and', 32, False), ('and', 16, False)], PackedData(tr)
+    else:
+        _, tr, _ = _scale_data("mux", 4, 2000, 10, seed)
+        n, spec, pd = 20, [('and', 32, False), ('or', 16, False), ('and', 8, False)], PackedData(tr)
+    a = Circuit(n, spec, seed=seed)
+    b = circuits_ref.Circuit(n, spec, seed=seed)
+    ok = a.get_state() == b.get_state()
+    ra = search.rewrite_search(a, pd, kick_draw='shuffle', max_steps=300, seed=seed, kick=4, patience=30)
+    rb = search_ref.rewrite_search(b, pd, max_steps=300, seed=seed, kick=4, patience=30)
+    ok &= a.get_state() == b.get_state() and (ra["steps"], ra["best"]) == (rb["steps"], rb["best"])
+    ok &= a.neuron_sensitivities(pd)[0] == b.neuron_sensitivities(pd)[0]
+    ok &= list(a.backward_packed(pd).items()) == list(b.backward_packed(pd).items())
+    ok &= a.forward_packed(pd) == b.forward_packed(pd)
+    return name, seed, ok
+
+
+def run_speed_section():
+    import search
+    print("=" * 78)
+    print("23. SPEED: SPARSE WEIGHT LISTS AND A FASTER MASK SEARCH (RESULTS IDENTICAL)")
+    print("=" * 78)
+    print(f"  Old = circuits.py / search.py at commit {SPEED_REF_COMMIT} (Step 36), loaded from git.")
+    print(f"  NumPy mask scoring: {'on' if search._np is not None and search.USE_NUMPY else 'off'}.")
+
+    print("\n  A. Identity: same seed, old and new code (300 rewrite steps, then forward,")
+    print("     sensitivities and all weight derivatives on the final net)")
+    jobs = [(nm, s) for nm in ("monk2", "teacher", "20-mux") for s in range(4)]
+    res = _parallel_map(_speed_identity_job, jobs, processes=6, label="runs")
+    for nm in ("monk2", "teacher", "20-mux"):
+        oks = [ok for name, _, ok in res if name == nm]
+        print(f"    {nm:8s} identical in {sum(oks)}/{len(oks)} seeds")
+
+    print("\n  B. Speed at the Step 36 cost points (best of several repeats; one at a time)")
+    axes = [("rows", [500, 2000, 8000, 32000]), ("width", [8, 16, 32, 64, 128]),
+            ("depth", [2, 3, 4, 6]), ("inputs", [32, 64, 128, 256, 512])]
+    jobs = [(a, v) for a, vs in axes for v in vs]
+    res = _parallel_map(_speed_point, jobs, processes=1, label="points")
+    print(f"    {'axis':7s} {'value':>6s} {'backward ms':>17s} {'mask search ms':>19s}"
+          f" {'whole step ms':>18s} {'all derivs':>10s} {'same':>5s} {'new step: back/masks/kicks':>27s}")
+    for a, v, r in res:
+        print(f"    {a:7s} {v:6d} {1e3 * r['b_old']:5.2f}→{1e3 * r['b_new']:5.2f} {r['b_old'] / r['b_new']:4.1f}×"
+              f" {1e3 * r['m_old']:6.2f}→{1e3 * r['m_new']:6.2f} {r['m_old'] / r['m_new']:4.1f}×"
+              f" {1e3 * r['s_old']:6.2f}→{1e3 * r['s_new']:5.2f} {r['s_old'] / r['s_new']:4.1f}×"
+              f" {r['d_old'] / r['d_new']:9.1f}× {str(r['same']):>5s}"
+              f"   {100 * r['sens_s']:3.0f}% / {100 * r['masks_s']:3.0f}% / {100 * r['kick_s']:3.0f}%")
+    print("     backward: neuron sensitivities (incl. the forward pass); mask search: choosing")
+    print("     one step's rewrite from the same cache; whole step: 60 rewrite steps from the")
+    print("     same state, per step (same: both runs end in the same state); all derivs: the")
+    print("     full weight-derivative backward pass used by train(), tabu and annealing.")
+    print("     The 256/512-input points start at density 3/n (Step 36 D) so the nets are live.")
+
+    print("\n  C. The backward and forward passes on the Step 36 fan-out nets")
+    jobs = [(w, d) for w in (8, 32, 128, 512) for d in (2, 4, 8)]
+    res = _parallel_map(_speed_stress, jobs, processes=1, label="nets")
+    print(f"    {'w':>4s} {'d':>2s} {'backward ms':>22s} {'forward ms':>20s} {'same':>5s}")
+    for w, d, r in res:
+        print(f"    {w:4d} {d:2d} {1e3 * r['b_old']:7.2f}→{1e3 * r['b_new']:6.2f} {r['b_old'] / r['b_new']:5.1f}×"
+              f" {1e3 * r['f_old']:6.2f}→{1e3 * r['f_new']:5.2f} {r['f_old'] / r['f_new']:5.1f}×"
+              f" {str(r['same']):>5s}")
+    print()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 24. Three more speedups: lazy kicks, row-restricted climbs, batched climbs
+# ─────────────────────────────────────────────────────────────────────────────
+
+STEP37_COMMIT = "aaab871"
+LAZY_SEEDS_MONK = range(40)
+LAZY_SEEDS_SCALE = range(10)
+LAZY_CAP = 120
+
+
+def _lazy_identity_job(job):
+    """Step 37 code vs the new code with kick_draw='shuffle' in each
+    mask_mode: same seed, same run."""
+    import search
+    c37, s37 = _speed_reference(STEP37_COMMIT)
+    name, seed = job
+    if name == "monk2":
+        n, spec, pd = 17, stage_chain_spec(1, 3, 4, neck=4), PackedData(load_monks(2)[0])
+    elif name == "teacher":
+        _, tr, _ = _scale_data("teacher", 64, 8000, 10, seed)
+        n, spec, pd = 64, [('and', 32, False), ('or', 16, False), ('and', 8, False)], PackedData(tr)
+    else:
+        _, tr, _ = _scale_data("mux", 4, 2000, 10, seed)
+        n, spec, pd = 20, [('and', 32, False), ('and', 16, False)], PackedData(tr)
+    ref = c37.Circuit(n, spec, seed=seed)
+    r0 = s37.rewrite_search(ref, pd, max_steps=200, seed=seed, kick=4, patience=30)
+    want = (ref.get_state(), r0["steps"], r0["best"])
+    ok = {}
+    for mode in ("plain", "rows", "batch"):
+        net = Circuit(n, spec, seed=seed)
+        r = search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=200, seed=seed, kick=4, patience=30,
+                                  mask_mode=mode)
+        ok[mode] = (net.get_state(), r["steps"], r["best"]) == want
+    return name, seed, ok
+
+
+def _lazy_speed_point(job):
+    import random as _random
+    import search
+    axis, value = job
+    n, rows, widths = 64, 2000, [32, 16]
+    if axis == "rows":
+        rows = value
+    elif axis == "width":
+        widths = [value, max(1, value // 2)]
+    elif axis == "depth":
+        widths = [32] * (value - 1) + [16]
+    else:
+        n = value
+    _, tr, _ = _scale_data("teacher", n, rows, 10, 0)
+    pd = PackedData(tr)
+    dens = 3 / n if n >= 256 else DEFAULT_DENSITY
+    net = Circuit(n, _students(widths), seed=0, density=dens)
+    search.rewrite_search(net, pd, kick_draw='shuffle', max_steps=30 if len(widths) > 4 else 100,
+                          seed=0, kick=4, patience=100)
+    st = net.get_state()
+    loss = search.errors_mask(net, pd).bit_count()
+    cache = search.rewrite_cache(net, pd)
+    out = {}
+    for mode in ("plain", "rows", "batch"):
+        def f():
+            cache[4].clear()
+            search.best_rewrite_step(net, pd, loss, cache, None, mode)
+        out[mode] = _tmin(f, 3)
+    wids = list(net.all_weight_ids())
+    for draw in ("shuffle", "lazy"):
+        rng = _random.Random(0)
+
+        def g():
+            net.set_state(st)
+            search._kick(net, rng, wids, 4, draw)
+        out[draw] = _tmin(g, 5)
+    for draw in ("shuffle", "lazy"):
+        net.set_state(st)
+        p = {}
+        t = time.perf_counter()
+        r = search.rewrite_search(net, pd, max_steps=100, seed=1, kick=4, patience=100,
+                                  kick_draw=draw, profile=p)
+        out["step_" + draw] = (time.perf_counter() - t) / r["steps"]
+        out["kickshare_" + draw] = p.get("kick_s", 0) / (time.perf_counter() - t)
+    return axis, value, out
+
+
+def _lazy_monk_job(job):
+    import search
+    shape_i, draw, seed = job
+    name, make = SEARCH_SHAPES[shape_i]
+    train_data, test_data = load_monks(2)
+    pd = PackedData(train_data)
+    net = Circuit(17, make(), seed=seed)
+    r = search.rewrite_search(net, pd, max_steps=30000, seed=seed, kick=4, patience=100,
+                              kick_draw=draw)
+    return shape_i, draw, seed, {
+        "fit": r["fit"], "steps": r["steps"], "time_s": r["time_s"],
+        "train": 1 - compute_loss(net, train_data) / len(train_data),
+        "test": 1 - compute_loss(net, test_data) / len(test_data)}
+
+
+def _lazy_scale_job(job):
+    import search
+    i, draw, seed = job
+    name, kind, size, n_train, n_test, widths = SCALE_TASKS[i]
+    n, tr, te = _scale_data(kind, size, n_train, n_test, seed)
+    pd = PackedData(tr)
+    net = Circuit(n, _students(widths), seed=seed)
+    r = search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4, patience=100,
+                              max_time=LAZY_CAP, kick_draw=draw)
+    err = search.errors_mask(net, pd).bit_count()
+    return i, draw, seed, {"fit": err == 0, "train": 1 - err / len(tr), "steps": r["steps"],
+                           "test": 1 - compute_loss(net, PackedData(te)) / len(te)}
+
+
+def _two_prop(a, n_a, b, n_b):
+    """Difference of two proportions and its standard error."""
+    pa, pb = a / n_a, b / n_b
+    return pb - pa, math.sqrt(pa * (1 - pa) / n_a + pb * (1 - pb) / n_b)
+
+
+def run_lazy_section():
+    print("=" * 78)
+    print("24. THREE MORE SPEEDUPS: LAZY KICKS, ROW-RESTRICTED AND BATCHED CLIMBS")
+    print("=" * 78)
+
+    print(f"\n  A. Identity with Step 37 ({STEP37_COMMIT}, from git): kick_draw='shuffle',")
+    print("     each mask_mode, 200 rewrite steps from the same seed")
+    jobs = [(nm, s) for nm in ("monk2", "teacher", "20-mux") for s in range(4)]
+    res = _parallel_map(_lazy_identity_job, jobs, processes=6, label="runs")
+    for mode in ("plain", "rows", "batch"):
+        print(f"    mask_mode={mode:5s}: identical in {sum(r[2][mode] for r in res)}/{len(res)} runs")
+
+    print("\n  B. Speed at the Step 36 cost points (one at a time). Mask search: one step's")
+    print("     choice from the same cache. Kick: one kick of 4 flips. Step: 100 rewrite")
+    print("     steps from the same state, per step (lazy kicks: a different trajectory).")
+    axes = [("rows", [500, 2000, 8000, 32000]), ("width", [8, 32, 128]),
+            ("depth", [2, 6]), ("inputs", [128, 512])]
+    jobs = [(a, v) for a, vs in axes for v in vs]
+    res = _parallel_map(_lazy_speed_point, jobs, processes=1, label="points")
+    print(f"    {'axis':7s} {'value':>6s} {'mask ms: plain':>15s} {'rows':>12s} {'batch':>12s}"
+          f" {'kick ms: shuffle':>17s} {'lazy':>12s} {'step ms: shuffle':>17s} {'lazy':>12s}"
+          f" {'kick share':>11s}")
+    for a, v, r in res:
+        print(f"    {a:7s} {v:6d} {1e3 * r['plain']:15.2f}"
+              f" {1e3 * r['rows']:6.2f} {r['plain'] / r['rows']:4.1f}×"
+              f" {1e3 * r['batch']:6.2f} {r['plain'] / r['batch']:4.1f}×"
+              f" {1e3 * r['shuffle']:17.2f} {1e3 * r['lazy']:6.3f} {r['shuffle'] / r['lazy']:4.0f}×"
+              f" {1e3 * r['step_shuffle']:17.2f} {1e3 * r['step_lazy']:6.2f}"
+              f" {r['step_shuffle'] / r['step_lazy']:4.1f}×"
+              f" {100 * r['kickshare_shuffle']:4.0f}%→{100 * r['kickshare_lazy']:2.0f}%")
+
+    print(f"\n  C. Do lazy kicks change accuracy? MONK-2, Step 35 shapes and settings")
+    print(f"     (30k rewrite steps, kick 4, patience 100), {len(LAZY_SEEDS_MONK)} seeds per shape:")
+    print("     equal step budgets, so only the kicks' random draws differ.")
+    jobs = [(i, d, s) for i in range(len(SEARCH_SHAPES)) for d in ("shuffle", "lazy")
+            for s in LAZY_SEEDS_MONK]
+    res = _parallel_map(_lazy_monk_job, jobs, label="runs")
+    by = {}
+    for i, d, s, r in res:
+        by.setdefault((i, d), []).append(r)
+    print(f"    {'shape':28s} {'fits: shuffle':>13s} {'lazy':>6s} {'test: shuffle':>16s} {'lazy':>13s}"
+          f" {'s/run: shuffle':>15s} {'lazy':>6s}")
+    tot = {"shuffle": [0, 0], "lazy": [0, 0]}
+    tests = {"shuffle": [], "lazy": []}
+    for i, (name, _) in enumerate(SEARCH_SHAPES):
+        a, b = by[(i, "shuffle")], by[(i, "lazy")]
+        ta, sa = _mean_se([r["test"] for r in a])
+        tb, sb = _mean_se([r["test"] for r in b])
+        for d, rs in (("shuffle", a), ("lazy", b)):
+            tot[d][0] += sum(r["fit"] for r in rs)
+            tot[d][1] += len(rs)
+            tests[d] += [r["test"] for r in rs]
+        print(f"    {name:28s} {sum(r['fit'] for r in a):7d}/{len(a)} {sum(r['fit'] for r in b):3d}/{len(b)}"
+              f" {100 * ta:9.1f} ± {100 * sa:3.1f} {100 * tb:6.1f} ± {100 * sb:3.1f}"
+              f" {sum(r['time_s'] for r in a) / len(a):15.1f} {sum(r['time_s'] for r in b) / len(b):6.1f}")
+    dfit, sefit = _two_prop(tot["shuffle"][0], tot["shuffle"][1], tot["lazy"][0], tot["lazy"][1])
+    ta, sa = _mean_se(tests["shuffle"])
+    tb, sb = _mean_se(tests["lazy"])
+    print(f"    all shapes: fits {tot['shuffle'][0]}/{tot['shuffle'][1]} vs {tot['lazy'][0]}/{tot['lazy'][1]}"
+          f" (lazy − shuffle = {100 * dfit:+.1f} ± {100 * sefit:.1f} points);"
+          f" test {100 * ta:.1f} vs {100 * tb:.1f} ({100 * (tb - ta):+.1f} ± {100 * math.hypot(sa, sb):.1f})")
+
+    print(f"\n  D. The Step 36 tasks at equal wall time ({LAZY_CAP} s cap), {len(LAZY_SEEDS_SCALE)} seeds")
+    jobs = [(i, d, s) for i in range(len(SCALE_TASKS)) for d in ("shuffle", "lazy")
+            for s in LAZY_SEEDS_SCALE]
+    jobs.sort(key=lambda j: SCALE_TASKS[j[0]][3], reverse=True)
+    res = _parallel_map(_lazy_scale_job, jobs, label="runs")
+    by = {}
+    for i, d, s, r in res:
+        by.setdefault((i, d), []).append(r)
+    print(f"    {'task':24s} {'rows':>6s} {'student':>9s} {'fits: shuffle':>13s} {'lazy':>6s}"
+          f" {'test: shuffle':>16s} {'lazy':>13s} {'steps: shuffle':>15s} {'lazy':>8s}")
+    tot = {"shuffle": [0, 0], "lazy": [0, 0]}
+    diffs = []
+    for i, (name, kind, size, n_train, n_test, widths) in enumerate(SCALE_TASKS):
+        a, b = by[(i, "shuffle")], by[(i, "lazy")]
+        ta, sa = _mean_se([r["test"] for r in a])
+        tb, sb = _mean_se([r["test"] for r in b])
+        diffs.append((tb - ta, math.hypot(sa, sb)))
+        for d, rs in (("shuffle", a), ("lazy", b)):
+            tot[d][0] += sum(r["fit"] for r in rs)
+            tot[d][1] += len(rs)
+        ms = lambda rs: sorted(r["steps"] for r in rs)[len(rs) // 2]
+        print(f"    {name:24s} {n_train:6d} {str(widths):>9s} {sum(r['fit'] for r in a):7d}/{len(a)}"
+              f" {sum(r['fit'] for r in b):3d}/{len(b)}"
+              f" {100 * ta:9.1f} ± {100 * sa:3.1f} {100 * tb:6.1f} ± {100 * sb:3.1f}"
+              f" {ms(a):15d} {ms(b):8d}")
+    dfit, sefit = _two_prop(tot["shuffle"][0], tot["shuffle"][1], tot["lazy"][0], tot["lazy"][1])
+    print(f"    all tasks: fits {tot['shuffle'][0]}/{tot['shuffle'][1]} vs {tot['lazy'][0]}/{tot['lazy'][1]}"
+          f" (lazy − shuffle = {100 * dfit:+.1f} ± {100 * sefit:.1f} points); tasks where test differs")
+    print(f"    by more than 2 standard errors: {sum(abs(d) > 2 * se for d, se in diffs if se > 0)}"
+          f" of {len(diffs)}. steps: median per run (fits stop early).")
+    print()
+
+
 if __name__ == "__main__":
     run_convergence_section()
     run_complexity_section()
@@ -588,3 +2555,18 @@ if __name__ == "__main__":
     run_neutral_section()
     run_sparse_init_section()
     run_sparse_toy_section()
+    run_validation_section()
+    run_cv_section()
+    run_chain_rule_section()
+    run_stem_analysis_section()
+    run_tree_section()
+    run_trace_length_section()
+    run_arch_section()
+    run_neck_skip_section()
+    run_wide_neck_section()
+    run_handbuilt_section()
+    run_sat_section()
+    run_search_section()
+    run_scale_section()
+    run_speed_section()
+    run_lazy_section()
