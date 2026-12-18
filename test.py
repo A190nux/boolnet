@@ -1,5 +1,5 @@
 """
-test.py — Twenty-four investigations, each producing numbers to fold back into the README:
+test.py — Twenty-five investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -28,6 +28,7 @@ test.py — Twenty-four investigations, each producing numbers to fold back into
  22. Rewrites at scale: cost per step, the backward pass under fan-out, larger tasks.
  23. Speed: sparse weight lists, a faster mask search; identical to Step 36, timed per part.
  24. Lazy kicks, row-restricted and batched climbs: speed, identity, and accuracy effects.
+ 25. Why rewrites slow down past 128 inputs: learning curves, stall states, cheap fixes.
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -2545,6 +2546,194 @@ def run_lazy_section():
     print()
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 25. Why rewrites slow down past 128 inputs: a diagnosis
+# ─────────────────────────────────────────────────────────────────────────────
+
+STALL_CHECKPOINTS = (30, 60, 120, 240, 480)
+
+
+def _stall_curve_job(job):
+    """Learning curve of one rewrite run: best train accuracy at checkpoints."""
+    import search
+    import tasks
+    n, tw, seed = job
+    tr, te, _ = tasks.teacher_task(n, tw, 4000, 5000, seed=seed)
+    pd = PackedData(tr)
+    net = Circuit(n, _students([32, 16]), seed=seed)
+    trace, p = [], {}
+    r = search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4, patience=100,
+                              max_time=STALL_CHECKPOINTS[-1], trace=trace, profile=p)
+    curve = []
+    for c in STALL_CHECKPOINTS:
+        b = [t for t in trace if t[0] <= c]
+        curve.append(1 - (b[-1][2] if b else len(tr)) / len(tr))
+    gains = [a[2] - b[2] for a, b in zip(trace, trace[1:])]
+    return n, str(tw), seed, {
+        "curve": curve, "test": 1 - compute_loss(net, PackedData(te)) / len(te),
+        "steps": r["steps"], "last": trace[-1][0] if trace else 0.0,
+        "kicks": p.get("kicks", 0) / max(1, r["steps"]),
+        "gain": sum(gains) / len(gains) if gains else 0.0}
+
+
+def _stall_state_job(job):
+    """Run 240 s, then measure the final state: live neurons, blind rows,
+    teacher terms, and multi-start climbs."""
+    import search
+    import tasks
+    n, tw, seed = job
+    tr, _, teacher = tasks.teacher_task(n, tw, 4000, 10, seed=seed)
+    pd = PackedData(tr)
+    net0 = Circuit(n, _students([32, 16]), seed=seed)
+    live0 = sum(1 for l in net0.neuron_sensitivities(pd)[0] for s in l if s)
+    net = Circuit(n, _students([32, 16]), seed=seed)
+    search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4, patience=100,
+                          max_time=240)
+    sens, aug, outs = net.neuron_sensitivities(pd)
+    y = net.forward_packed(pd)
+    wrong = y ^ pd.y_mask
+    cover = 0
+    for l in sens:
+        for s in l:
+            cover |= s
+    loss = wrong.bit_count()
+    # every layer-0 neuron rewritten to every teacher term
+    T = teacher.layers[0]
+    terms = [set(T.reqs()[j]) for j in range(T.output_width)]
+    st = net.get_state()
+    t_best = loss
+    for j in range(net.layer_widths[0]):
+        for t in terms:
+            search._apply_mask(net, 0, j, t)
+            t_best = min(t_best, search.errors_mask(net, pd).bit_count())
+            net.set_state(st)
+    # climbs from every single literal, every neuron
+    cache = search.rewrite_cache(net, pd)
+    m_best, m_neurons = loss, 0
+    for k, j in search._neurons(net):
+        if k == 'out':
+            continue
+        res = search.best_rewrite(net, pd, k, j, cache, multistart=True)
+        if res is not None and res[0] < loss:
+            m_neurons += 1
+            m_best = min(m_best, res[0])
+    return n, str(tw), seed, {
+        "live0": live0, "loss": loss, "blind": (wrong & ~cover).bit_count(),
+        "teacher_best": t_best, "multi_best": m_best, "multi_neurons": m_neurons}
+
+
+STALL_FIXES = [
+    ("plain climbs", {}),
+    ("live init (density 3/n)", {"init": True}),
+    ("multi-start, all literals", {"multistart": True}),
+    ("multi-start, top 4", {"multistart": 4}),
+    ("live init + top 4", {"init": True, "multistart": 4}),
+    ("multi-start at restarts", {"multistart": "restart"}),
+    ("live init + at restarts", {"init": True, "multistart": "restart"}),
+]
+
+
+def _stall_fix_job(job):
+    import search
+    import tasks
+    n, tw, rows, fi, seed = job
+    _, opts = STALL_FIXES[fi]
+    tr, te, _ = tasks.teacher_task(n, tw, rows, 5000, seed=seed)
+    pd = PackedData(tr)
+    dens = 3 / n if opts.get("init") else DEFAULT_DENSITY
+    net = Circuit(n, _students([32, 16]), seed=seed, density=dens)
+    p = {}
+    r = search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4, patience=100,
+                              max_time=240, multistart=opts.get("multistart", False), profile=p)
+    err = search.errors_mask(net, pd).bit_count()
+    return (n, str(tw), rows, fi), seed, {
+        "fit": err == 0, "train": 1 - err / len(tr),
+        "test": 1 - compute_loss(net, PackedData(te)) / len(te), "steps": r["steps"],
+        "ms": p.get("multistart_steps", 0), "mh": p.get("multistart_hits", 0)}
+
+
+def run_stall_section():
+    print("=" * 78)
+    print("25. WHY REWRITES SLOW DOWN PAST 128 INPUTS: A DIAGNOSIS")
+    print("=" * 78)
+    print("  Student [32,16] (all AND), 4,000 training rows of a random teacher, 5,000 test")
+    print("  rows; rewrites with lazy kicks (kick 4, patience 100).")
+
+    print(f"\n  A. Inputs × teacher size: best train accuracy over time (4 seeds, "
+          f"{STALL_CHECKPOINTS[-1]} s)")
+    jobs = [(n, tw, s) for n in (64, 128, 256) for tw in ([16, 8], [32, 16]) for s in range(4)]
+    res = _parallel_map(_stall_curve_job, jobs, label="runs")
+    by = {}
+    for n, tw, s, r in res:
+        by.setdefault((n, tw), []).append(r)
+    print(f"    {'inputs':>6s} {'teacher':>8s}  " + " ".join(f"{c:>5d}s" for c in STALL_CHECKPOINTS)
+          + f" {'test':>6s} {'steps':>7s} {'kicks':>6s} {'last gain':>10s} {'errors/gain':>11s}")
+    for (n, tw), rs in by.items():
+        k = len(rs)
+        cur = [sum(r["curve"][i] for r in rs) / k for i in range(len(STALL_CHECKPOINTS))]
+        print(f"    {n:6d} {tw:>8s}  " + " ".join(f"{100 * c:6.1f}" for c in cur)
+              + f" {100 * sum(r['test'] for r in rs) / k:6.1f} {sum(r['steps'] for r in rs) / k:7.0f}"
+              + f" {100 * sum(r['kicks'] for r in rs) / k:5.0f}% {sum(r['last'] for r in rs) / k:9.0f}s"
+              + f" {sum(r['gain'] for r in rs) / k:11.2f}")
+    print("     kicks: share of steps with no improving rewrite; last gain: when the run last")
+    print("     improved (mean); errors/gain: mean errors removed per improvement.")
+
+    print("\n  B. The state after 240 s (4 seeds): is anything wrong with it?")
+    jobs = [(n, tw, s) for n, tw in ((64, [32, 16]), (128, [32, 16]), (256, [16, 8]),
+                                     (256, [32, 16])) for s in range(4)]
+    res = _parallel_map(_stall_state_job, jobs, label="runs")
+    print(f"    {'inputs':>6s} {'teacher':>8s} {'seed':>4s} {'live at init':>12s} {'errors':>7s}"
+          f" {'blind':>6s} {'teacher term':>13s} {'multi-start':>12s} {'neurons':>8s}")
+    for n, tw, s, r in res:
+        print(f"    {n:6d} {tw:>8s} {s:4d} {r['live0']:12d} {r['loss']:7d} {r['blind']:6d}"
+              f" {r['teacher_best']:13d} {r['multi_best']:12d} {r['multi_neurons']:8d}")
+    print("     live at init: neurons with a nonzero sensitivity at the start (of 48); blind:")
+    print("     wrong rows no single neuron decides (no one-neuron rewrite can fix them);")
+    print("     teacher term: best errors after setting one layer-0 neuron to one of the")
+    print("     teacher's own terms; multi-start: best errors after one rewrite climbed from")
+    print("     every single literal too (the plain climb found none below 'errors'), and")
+    print("     in how many neurons it found one.")
+
+    print("\n  C. Cheap fixes, 240 s, 8 seeds each")
+    tasks_ = [(128, [32, 16], 4000), (256, [16, 8], 4000)]
+    jobs = [(n, tw, rows, fi, s) for n, tw, rows in tasks_ for fi in range(len(STALL_FIXES))
+            for s in range(8)]
+    jobs += [(256, [32, 16], 4000, fi, s) for fi in (0, 1, 5, 6) for s in range(8)]
+    jobs += [(128, [32, 16], 16000, 0, s) for s in range(8)]
+    res = _parallel_map(_stall_fix_job, jobs, label="runs")
+    by = {}
+    for key, s, r in res:
+        by.setdefault(key, []).append(r)
+    print(f"    {'task':24s} {'variant':28s} {'fits':>5s} {'train':>12s} {'test':>12s}"
+          f" {'steps':>7s} {'multi-start hits':>17s}")
+    for key, rs in by.items():
+        n, tw, rows, fi = key
+        tr, trs = _mean_se([r["train"] for r in rs])
+        te, tes = _mean_se([r["test"] for r in rs])
+        ms = sum(r["ms"] for r in rs)
+        hits = f"{sum(r['mh'] for r in rs)}/{ms}" if ms else "—"
+        print(f"    {f'{n} in, {tw}, {rows} rows':24s} {STALL_FIXES[fi][0]:28s}"
+              f" {sum(r['fit'] for r in rs):2d}/{len(rs)}"
+              f" {100 * tr:5.1f} ± {100 * trs:3.1f} {100 * te:5.1f} ± {100 * tes:3.1f}"
+              f" {sum(r['steps'] for r in rs) / len(rs):7.0f} {hits:>17s}")
+    print("     multi-start hits: stuck steps where the extra climbs found an improving")
+    print("     rewrite, of all stuck steps where they ran.")
+    print("    Paired by seed against plain climbs (same data, teacher and, without the live")
+    print("    init, same start): change in points, seeds better / worse on test")
+    for key, rs in by.items():
+        n, tw, rows, fi = key
+        ref = by.get((n, tw, rows, 0))
+        if fi == 0 or ref is None:
+            continue
+        dtr, dtrs = _mean_se([a["train"] - b["train"] for a, b in zip(rs, ref)])
+        dte = [a["test"] - b["test"] for a, b in zip(rs, ref)]
+        m, se = _mean_se(dte)
+        print(f"    {f'{n} in, {tw}, {rows} rows':24s} {STALL_FIXES[fi][0]:28s}"
+              f" train {100 * dtr:+5.1f} ± {100 * dtrs:3.1f}  test {100 * m:+5.1f} ± {100 * se:3.1f}"
+              f"  {sum(d > 0 for d in dte)} / {sum(d < 0 for d in dte)}")
+    print()
+
+
 if __name__ == "__main__":
     run_convergence_section()
     run_complexity_section()
@@ -2570,3 +2759,4 @@ if __name__ == "__main__":
     run_scale_section()
     run_speed_section()
     run_lazy_section()
+    run_stall_section()

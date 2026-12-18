@@ -1472,7 +1472,7 @@ total exact fits                       13/65                           38/65
 - **Test accuracy follows train accuracy closely.** Rewrite fits are exact rules, not memorized rows, on every task with a known answer.
 - **The limits.**
   - The tightest shapes: 37‑mux at exactly `[32]` stops at 97.7%, though it can represent the task. More rows also slow it down: 32,000 rows cost 4× more per step than 8,000, and no run fits in the budget.
-  - 128‑input teachers stop near 90% train and 83–86% test.
+  - 128‑input teachers stop near 90% train and 83–86% test. *(Step 39: these runs were still improving when the time cap hit, and their teacher was also twice as large as the 64‑input one; with the same small teacher, 128 inputs are learned exactly.)*
 
 **D. Many inputs: dead starts.** The default initialization gives each neuron a literal with probability 0.05. Over 512 inputs that is about 51 literals per first‑layer AND, so the neuron is always 0, no neuron has a sensitivity, and rewrites have nothing to work on: one 512‑input run stayed at 52% train. With density `3/n` (about 3 literals per neuron) the network starts live, 11–21 neurons are scored per step instead of 1–6, and no run is stuck. Over 60 s it does not raise accuracy beyond that, though: 128–256 inputs reach 78–92% train either way.
 
@@ -1611,6 +1611,72 @@ all tasks                      72/130   81/130        test differs by > 2 standa
 
 ---
 
+### Step 39 — Why rewrites slow down past 128 inputs: there is no hard stall
+
+In Step 36, rewrites stopped near 90% train and 83–86% test on 128‑input teachers, which looked like a stall. This step checks each candidate cause with a measurement, then tests the cheap fixes that follow. Section 25 of `test.py` holds the experiments. The student is [32,16] (all AND) with 4,000 training rows throughout, and everything stays Boolean.
+
+**A. Inputs or function size?** Step 36 had a confound: its 128‑input teacher ([32,16]) was also twice the size of its 64‑input one ([16,8]). Crossing the two separates them. Best train accuracy over time, 4 seeds per row:
+
+```
+inputs  teacher    30 s   60 s  120 s  240 s  480 s    test    steps with no        errors removed
+                                                                improving rewrite    per new best
+  64    [16,8]     99.8  100.0  100.0  100.0  100.0    99.8          39%                38.2
+  64    [32,16]    94.1   95.5   96.8   98.5   98.9    98.2          25%                10.3
+ 128    [16,8]     98.8   99.9   99.9   99.9  100.0   100.0          44%                39.8
+ 128    [32,16]    87.5   88.7   89.4   91.6   92.5    88.1          23%                 7.6
+ 256    [16,8]     86.3   89.9   92.1   95.5   97.2    96.8          41%                25.7
+ 256    [32,16]    76.5   79.7   84.2   89.4   92.5    86.9          28%                 6.1
+```
+
+- **It isn't a stall.** Every curve that hasn't reached 100% is still rising at 480 s, and the [32,16] runs found their last improvement at 386–459 s on average. Step 36 stopped the runs while they were still learning.
+- **Function size matters more than input count at 128.** With the small teacher, 128 inputs are learned as well as 64. With the large one, even 64 inputs are slow. Each new best then removes about 4–5 times fewer errors (38 → 10 at 64 inputs, 40 → 8 at 128), so far more of them are needed.
+- **Inputs add their own cost,** clearly visible at 256: the small teacher still isn't finished after 480 s. Part of this is slower steps: every neuron has twice as many candidate literals to score (Step 36).
+
+**B. The state after 240 s: is something broken in it?** 16 runs: 64 and 128 inputs with the [32,16] teacher, 256 inputs with both.
+
+| Candidate cause | Measurement | Verdict |
+|---|---|---|
+| Search plateau | Steps with no improving rewrite: 23–28% on the large teachers, *less* than on the easy ones (39–44%) | No |
+| Wrong rows that no single neuron decides | 0 in 14 of 16 runs; otherwise 3 of 213 and 26 of 528 errors | No |
+| One good term missing | Setting any first‑layer neuron to any of the teacher's own terms lowers the errors in 1 of 16 runs, by 1 | No: the answer is several coordinated changes away |
+| Dead start | No live neuron at initialization in 14 of 16 runs (default density 0.05) | Real, but the runs recover; see C |
+| Greedy climb misses good masks | Climbing from every single literal, not just from the empty and the current mask, finds a better rewrite in 12 of 16 states. It usually saves a few errors, but once took 94 errors to 0, and once 155 to 79 | Real; see C |
+| Too few rows | 16,000 rows instead of 4,000 at 128 inputs: train 92.8 → 92.4, test 88.3 → 92.0 | Limits *test*, not train: the train–test gap shrinks from 4.5 to 0.4 points |
+
+**C. Do the cheap fixes help?** 240 s per run, 8 seeds. `rewrite_search` has a new option `multistart`: `True` or a number `n` adds climbs from all or the `n` best single literals on every step where the plain climb finds nothing; `'restart'` adds the full version only when the search returns to its best state, once per best state.
+
+```
+                                  128 inputs, [32,16]          256 inputs, [16,8]           256 inputs, [32,16]
+                                  train   test    steps        train   test    steps        train   test    steps
+plain climbs                       92.8   88.3   13,532         96.8   96.2   20,160         89.9   84.4    9,323
+live init (density 3/n)            93.6   89.8   12,688         97.4   96.9   13,635         88.1   83.2    8,146
+multi-start, every stuck step      84.8   81.2      388         78.2   77.2      296           —      —       —
+multi-start, top 4 literals        91.8   88.2    7,234         94.2   93.5    8,752           —      —       —
+multi-start at restarts            93.7   90.4   11,910         96.4   96.1   15,321         89.4   84.9    7,155
+live init + multi-start at rest.   93.6   89.8   12,057         98.2   97.9   11,767         88.6   83.7    6,926
+```
+
+Standard errors are 0.6–2.4 points on train and 0.7–4.0 on test. Comparing the same seeds directly is sharper (change in test points against plain climbs):
+
+```
+                                  128 inputs, [32,16]     256 inputs, [16,8]      256 inputs, [32,16]
+multi-start at restarts           +2.0 ± 0.9  (6 of 8)     0.0 ± 2.2  (4 of 8)    +0.5 ± 1.1  (4 of 8)
+live init + multi-start at rest.  +1.3 ± 1.8  (4 of 8)    +1.8 ± 1.1  (6 of 8)    -0.7 ± 6.2  (4 of 8)
+```
+
+- **No cheap fix reliably moves it.** The best single result is multi‑start at restarts on 128 inputs, +2.0 ± 0.9 points. It does not repeat on either 256‑input task, and with this many comparisons one result at 2 standard errors is weak evidence.
+- **Multi‑start is worth its cost only when used sparingly.** On every stuck step it finds something 1–10% of the time and costs so much that a run makes about 300–400 steps instead of 13,000–20,000. At restarts it finds an improvement in 33–78% of tries, at 10–25% fewer steps.
+- **A live start doesn't matter at 128–256 inputs.** It does at 512, where the default start can stay dead (Step 36 D).
+
+The defaults stay as they were: `multistart` is off, and the init density is unchanged.
+
+**Diagnosis.** Rewrites don't get stuck past 128 inputs. They make steady progress, in steps that get smaller as the function grows and slower as the inputs grow. The final states show no blind spot and no plateau; what remains is many small coordinated corrections. That leaves three levers:
+1. **Faster steps.** More steps keep paying: between 240 s and 480 s the 256‑input large teacher still gained 3 points. Step 38 found little left to gain in Python.
+2. **Bigger moves.** Rewriting two or more neurons together, since no single change fixes much (Future Plans, item 5).
+3. **More rows,** for test accuracy on large functions. That makes sampling rows (item 6) more useful.
+
+---
+
 ## How This Compares to Standard (Real‑Valued) Backprop
 
 **Why real backprop is a single, cheap pass.** Differentiation is linear: the multivariate chain rule says a total derivative is a *sum* of path contributions. That linearity is what lets standard backprop cache one local Jacobian per layer during the forward pass, then compose them backward with a single matrix multiply per layer — never touching the raw data again. Cost stays proportional to network size, `O(depth × width²)`, same order as the forward pass.
@@ -1649,8 +1715,8 @@ Three more scaling dimensions worth separating out:
 | `tests/test_monk2_handbuilt.py` | The MONK-2 rule, the hand-built net's exactness, contradiction-freedom and exact backward |
 | `sat_repr.py` | Step 34: SAT encoding of "can this shape compute this function exactly?", with an exact 6-bit reduction for MONK-2 and per-solve time limits (needs python-sat, installed in `.venv`) |
 | `tests/test_sat_repr.py` | SAT encoder vs exhaustive search, symmetry breaking and counterexample refinement change no verdict, MONK-2 flat-DNF control (skipped without python-sat) |
-| `search.py` | Steps 35–36: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation); `brute_sensitivities` for checking the backward pass; bound-pruned rewrite steps and optional NumPy literal scoring (Step 37); lazy kicks and row-restricted / batched climbs as options (Step 38) |
-| `tests/test_search.py` | Exactness of flip deltas and rewrite predictions, Boolean and contradiction-free results, reproducibility, diagnosis side-effect free |
+| `search.py` | Steps 35–36: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation); `brute_sensitivities` for checking the backward pass; bound-pruned rewrite steps and optional NumPy literal scoring (Step 37); lazy kicks and row-restricted / batched climbs as options (Step 38); multi-start climbs and a progress trace as options (Step 39) |
+| `tests/test_search.py` | Exactness of flip deltas and rewrite predictions, Boolean and contradiction-free results, reproducibility, diagnosis side-effect free; multi-start rewrites exact and never worse, progress trace (Step 39) |
 | `tasks.py` | Step 36: larger synthetic tasks — multiplexers (6–37 inputs) and random teacher networks — and sparse random AND/OR nets for timing the backward pass |
 | `tests/test_speed.py` | Steps 37–38: sparse weight lists follow every kind of write (flips, rows, slices, reassignment, `set_state`, pickling); forward and reader lists equal the dense scans; the bound-pruned rewrite step equals the exhaustive one; NumPy and Python mask scoring give the same runs; lazy kicks flip n distinct safe weights from the same distribution as the shuffle; row-restricted and batched climbs give the same runs |
 | `tests/test_tasks.py` | Multiplexer labels and splits, teacher labels and balance, sparse-net fan-in, `neuron_sensitivities` vs brute force, time caps keep the best state |
@@ -1786,7 +1852,7 @@ Extend the final layer from a single OR gate to a vector of OR gates — one per
 
 ### 5. Simultaneous weight updates (batch flips) 🔶 Partly done (Step 35)
 
-*Partly done:* a neuron mask rewrite (Step 35) changes any number of one neuron's weights at once, scored by their exact combined effect, which is the caution below. Changing several neurons in one step is still open. Original note: Aggregate over several error rows and flip more than one beneficial weight per step. One caution carried over directly from Step 10: if several weights are flipped together, they need to be scored by their *combined* effect on true loss, not by summing individual single‑flip scores — two individually‑good flips aren't guaranteed to still be good together, for exactly the reason Step 10 exists.
+*Partly done:* a neuron mask rewrite (Step 35) changes any number of one neuron's weights at once, scored by their exact combined effect, which is the caution below. Changing several neurons in one step is still open, and Step 39 makes it more important: on larger functions no single‑neuron change fixes much. Original note: Aggregate over several error rows and flip more than one beneficial weight per step. One caution carried over directly from Step 10: if several weights are flipped together, they need to be scored by their *combined* effect on true loss, not by summing individual single‑flip scores — two individually‑good flips aren't guaranteed to still be good together, for exactly the reason Step 10 exists.
 
 ### 6. Stochastic minibatch training
 
@@ -1806,7 +1872,7 @@ Each layer stores a dense input × output weight list, and the forward pass and 
 
 ### 9. Faster mask search 🔶 Partly done (Step 37)
 
-*Partly done:* bound pruning skips neurons that can't win, and NumPy scores all candidate literals at once. The mask search is 1.7–3.2× faster, but it is still 23–85% of a step. Tried in Step 38 and not faster in Python: climbs on each neuron's decided rows only (0.3–1.0×), and batching a layer's climbs (1.0–1.2×). Lazy kicks (Step 38, now the default) removed the kick cost with no measurable accuracy change. Still open: caching across steps, and the sparser default init for many inputs. Original note:
+*Partly done:* bound pruning skips neurons that can't win, and NumPy scores all candidate literals at once. The mask search is 1.7–3.2× faster, but it is still 23–85% of a step. Tried in Step 38 and not faster in Python: climbs on each neuron's decided rows only (0.3–1.0×), and batching a layer's climbs (1.0–1.2×). Lazy kicks (Step 38, now the default) removed the kick cost with no measurable accuracy change. The sparser init for many inputs makes no reliable difference at 128–256 inputs (Step 39); it only matters around 512, where the default start can stay dead. Still open: caching across steps. Original note:
 
 The greedy mask search is 52–92% of a rewrite step. Ways to cut it: only score literals that disagree with some target row, keep popcounts between steps for neurons whose inputs didn't change, or score on a sample of rows (item 6). A sparser default init for many inputs (about 3 literals per neuron, density `3/n`) also keeps networks over 512 inputs from starting dead.
 

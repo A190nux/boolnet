@@ -310,7 +310,8 @@ def _neurons(net):
     return out + [('out', None)]
 
 
-def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs, arr=None):
+def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs, arr=None,
+               extra_starts=()):
     """Greedy: the set of literal indices whose AND (or OR) agrees with the
     most rows of req1 (want 1) and req0 (want 0). Hill-climbs by single
     literal additions and removals (the best strict gain each time, first in
@@ -408,10 +409,27 @@ def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs, arr=None):
 
     a = climb(set())
     b = climb(set(current))
-    return max(a, b, key=lambda t: t[1])
+    best = max(a, b, key=lambda t: t[1])
+    for start in extra_starts:              # README Step 39: multi-start climbs
+        c = climb(set(start))
+        if c[1] > best[1]:
+            best = c
+    return best
 
 
 _FORBID = {}
+
+
+def _top_single_literals(lits, req1, req0, full, is_and, n):
+    """The n literals whose one-literal mask agrees with the most target
+    rows (ties to the lower index)."""
+    req0 = req0 & full
+    scores = []
+    for i, l in enumerate(lits):
+        v = l if is_and else l
+        scores.append(((req1 & v).bit_count() + (req0 & ~v).bit_count(), -i))
+    top = sorted(range(len(lits)), key=lambda i: scores[i], reverse=True)[:n]
+    return top
 
 
 def _forbid_map(width):
@@ -475,7 +493,7 @@ def _restrict(cache, k, arr, sens, ints):
     return _LazyLits(packed), arr_r, out, (1 << S) - 1
 
 
-def best_rewrite(net, pd, k, j, cache=None, rows=False):
+def best_rewrite(net, pd, k, j, cache=None, rows=False, multistart=False):
     """(new loss, mask) for the best greedy rewrite of one neuron's mask
     (k = 'out': the output OR's selection out_w), or None if the neuron has
     no say on any row. `cache` = (sens, aug_inputs, outputs, output mask,
@@ -507,7 +525,16 @@ def best_rewrite(net, pd, k, j, cache=None, rows=False):
     req1 = sens & want
     req0 = sens & ~want & full
     arr = _literal_array(cache, k, lits, pd.n_rows)
-    if (rows and arr is not None and k != 'out'
+    if multistart and k != 'out':
+        # README Step 39: also climb from single literals — all of them
+        # (multistart=True) or the `multistart` best-scoring ones alone
+        if multistart is True:
+            starts = [(i,) for i in range(len(lits))]
+        else:
+            starts = [(i,) for i in _top_single_literals(lits, req1, req0, full, is_and,
+                                                         int(multistart))]
+        mask, s = _best_mask(lits, req1, req0, full, is_and, current, forbid, arr, starts)
+    elif (rows and arr is not None and k != 'out'
             and sens.bit_count() <= ROWS_MAX_SHARE * pd.n_rows):
         lits_r, arr_r, (req1_r, req0_r), full_r = _restrict(cache, k, arr, sens, (req1, req0))
         mask, s = _best_mask(lits_r, req1_r, req0_r, full_r, is_and, current, forbid, arr_r)
@@ -548,7 +575,7 @@ def _literal_array(cache, k, lits, n_rows):
     return arr
 
 
-def best_rewrite_step(net, pd, loss, cache, profile=None, mode='plain'):
+def best_rewrite_step(net, pd, loss, cache, profile=None, mode='plain', multistart=False):
     """The best improving rewrite over all neurons: (new loss, k, j, mask)
     with the lowest new loss, ties to the first neuron in _neurons order —
     or None if no rewrite lowers the loss. A neuron's rewrite can't end
@@ -585,7 +612,7 @@ def best_rewrite_step(net, pd, loss, cache, profile=None, mode='plain'):
             if lb > best[0]:
                 break
             continue
-        res = best_rewrite(net, pd, k, j, cache, rows=(mode == 'rows'))
+        res = best_rewrite(net, pd, k, j, cache, rows=(mode == 'rows'), multistart=multistart)
         if profile is not None:
             profile['searched'] = profile.get('searched', 0) + 1
         if res is None:
@@ -641,7 +668,7 @@ def _apply_mask(net, k, j, mask):
 
 def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
                    max_time=None, profile=None, kick_draw='lazy',
-                   mask_mode='plain'):
+                   mask_mode='plain', trace=None, multistart=False):
     """Each step computes the best greedy mask rewrite of every neuron and
     applies the best one if it lowers the loss. When none does, flip `kick`
     random safe weights and continue; after `patience` kicks without a new
@@ -659,7 +686,13 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
     uses) or 'shuffle' (Steps 35-37: shuffles all weights per kick; same
     distribution, but seed-exact reproduction of those steps needs it).
     mask_mode: 'plain', 'rows' or 'batch' (Step 38) — how each neuron's
-    greedy climb is computed; all three give the same rewrites."""
+    greedy climb is computed; all three give the same rewrites.
+    trace: a list that gets (seconds, step, best loss) at every new best
+    (README Step 39). multistart (Step 39): on a step where no rewrite
+    improves, search again climbing each neuron from every single literal
+    too (True) or from the n best single literals (an int), before
+    kicking; 'restart' does the full version only when the search returns
+    to its best state, once per best state."""
     rng = random.Random(seed)
     clock = time.perf_counter
     t_start = clock()
@@ -667,6 +700,7 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
     wids = list(net.all_weight_ids())
     loss = errors_mask(net, pd).bit_count()
     best, best_state, since = loss, net.get_state(), 0
+    tried = float('inf')          # best loss already multi-started (Step 39)
     r.note(loss, 0)
     for step in range(1, max_steps + 1):
         if loss == 0:
@@ -678,6 +712,11 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
         cache = rewrite_cache(net, pd, profile)
         t1 = clock()
         cand = best_rewrite_step(net, pd, loss, cache, profile, mask_mode)
+        if cand is None and multistart and multistart != 'restart':
+            cand = best_rewrite_step(net, pd, loss, cache, None, 'plain', multistart=multistart)
+            if profile is not None:
+                profile['multistart_steps'] = profile.get('multistart_steps', 0) + 1
+                profile['multistart_hits'] = profile.get('multistart_hits', 0) + (cand is not None)
         if profile is not None:
             profile['sens_s'] = profile.get('sens_s', 0) + t1 - t0
             profile['masks_s'] = profile.get('masks_s', 0) + clock() - t1
@@ -690,10 +729,31 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
                 raise AssertionError(f"rewrite predicted {nl} errors, got {loss}")
         else:
             since += 1
+            if profile is not None:
+                profile['kicks'] = profile.get('kicks', 0) + 1
             t2 = clock()
             if since >= patience:
                 net.set_state(best_state)
                 since = 0
+                if multistart == 'restart' and best < tried:
+                    # once per best state: climb from every literal (Step 39)
+                    tried = best
+                    c = best_rewrite_step(net, pd, best, rewrite_cache(net, pd), None,
+                                          'plain', multistart=True)
+                    if profile is not None:
+                        profile['multistart_steps'] = profile.get('multistart_steps', 0) + 1
+                        profile['multistart_hits'] = profile.get('multistart_hits', 0) + (c is not None)
+                    if c is not None:
+                        nl, k, j, mask = c
+                        _apply_mask(net, k, j, mask)
+                        loss = errors_mask(net, pd).bit_count()
+                        if loss != nl:
+                            raise AssertionError(f"rewrite predicted {nl} errors, got {loss}")
+                        r.note(loss, step)
+                        best, best_state = loss, net.get_state()
+                        if trace is not None:
+                            trace.append((clock() - t_start, step, best))
+                        continue
             _kick(net, rng, wids, kick, kick_draw)
             if profile is not None:
                 profile['kick_s'] = profile.get('kick_s', 0) + clock() - t2
@@ -701,6 +761,8 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
         r.note(loss, step)
         if loss < best:
             best, best_state, since = loss, net.get_state(), 0
+            if trace is not None:
+                trace.append((clock() - t_start, step, best))
     if loss > best:
         net.set_state(best_state)
     return r.as_dict()

@@ -85,3 +85,54 @@ class TestSearch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStep39(unittest.TestCase):
+    """README Step 39: multi-start climbs and the progress trace."""
+
+    def test_multistart_never_worse_and_exact(self):
+        import tasks
+        tr, _, _ = tasks.teacher_task(32, [16, 8], 500, 10, seed=0)
+        pd = PackedData(tr)
+        for seed in range(3):
+            net = Circuit(32, [('and', 12, False), ('and', 6, False)], seed=seed)
+            search.rewrite_search(net, pd, max_steps=40, seed=seed, kick=4)
+            cache = search.rewrite_cache(net, pd)
+            for k, j in search._neurons(net):
+                if k == 'out':
+                    continue
+                plain = search.best_rewrite(net, pd, k, j, cache)
+                multi = search.best_rewrite(net, pd, k, j, cache, multistart=True)
+                if plain is None:
+                    self.assertIsNone(multi)
+                    continue
+                self.assertLessEqual(multi[0], plain[0])
+                state = net.get_state()
+                search._apply_mask(net, k, j, multi[1])
+                self.assertEqual(search.errors_mask(net, pd).bit_count(), multi[0])
+                self.assertFalse(net.has_contradiction())
+                net.set_state(state)
+
+    def test_multistart_at_restarts(self):
+        pd = monk2()
+        net = Circuit(17, stage_chain_spec(1, 3, 4, neck=4), seed=1)
+        p, trace = {}, []
+        r = search.rewrite_search(net, pd, max_steps=600, seed=1, kick=4, patience=5,
+                                  multistart='restart', profile=p, trace=trace)
+        self.assertGreater(p.get('multistart_steps', 0), 0)
+        self.assertEqual(search.errors_mask(net, pd).bit_count(), r["best"])
+        self.assertEqual(trace[-1][2], r["best"])
+        self.assertFalse(net.has_contradiction())
+
+    def test_trace_is_monotone_and_ends_at_best(self):
+        pd = monk2()
+        net = Circuit(17, stage_chain_spec(1, 3, 4, neck=4), seed=0)
+        trace = []
+        r = search.rewrite_search(net, pd, max_steps=300, seed=0, kick=4, trace=trace,
+                                  multistart=True)
+        self.assertTrue(trace)
+        losses = [b for _, _, b in trace]
+        self.assertEqual(losses, sorted(losses, reverse=True))
+        self.assertEqual(len(set(losses)), len(losses))
+        self.assertEqual(losses[-1], r["best"])
+        self.assertEqual(search.errors_mask(net, pd).bit_count(), r["best"])
