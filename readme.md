@@ -3,6 +3,24 @@
 # Boolean Neural Network
 ### A from-scratch neural network where every weight, neuron, and operation is Boolean
 
+## Summary
+
+boolnet is a neural network built entirely from Boolean logic. Each neuron is an AND over a chosen set of inputs, every layer reads both `x` and `¬x` so no negative weights are needed, and the output is an OR of the last layer. A weight is one bit: whether a neuron reads that input. No real‑valued copy of the weights sits behind the bits. Training changes only bits, and the loss is the number of wrong rows.
+
+Without real numbers there is no gradient, but there is an exact analogue. The Boolean derivative of the output with respect to a weight is 1 on exactly the rows where flipping that weight flips the output. Along one path these derivatives chain by AND, which gives a one‑pass backward sweep like backprop's. The sweep can go wrong only where a flip changes two or more neurons of the next layer at once, because their paths meet again further on, and about 1 in 6 hidden flips that change anything do that. So the backward pass runs the sweep, flags those flips as it goes, and follows each one forward only until its effect narrows to one neuron or reaches the output. This is stem analysis from circuit testing. The result is exact (tests check it bit for bit against re‑simulating every signal) and costs 1.1–2.9× the one‑pass sweep in the sizes measured.
+
+The trainer uses these derivatives to propose flips and scores each candidate by its true error count. On the MONK's problems, with the configuration chosen by 5‑fold cross‑validation on the training set and test scored once, it beats an ID3‑style decision tree on MONK‑1 and on noisy MONK‑3, and loses on MONK‑2. MONK‑2's rule, "exactly two of the six attributes take their first value", is a counting concept.
+
+That loss left open whether the network couldn't represent MONK‑2 or couldn't find it. A SAT solver settles this for a given shape: the weights become variables and the gates become clauses, so a solution is a working network and UNSAT is a proof that none exists. The answer was both. The 2‑layer [8,4] shape that cross‑validation chose in 9 of 10 seeds cannot compute MONK‑2. The 3‑layer [8,4,4] can, yet training in it reached only 87% train and 77% test.
+
+Where the shape can represent the rule, the gap is search, so the search changed. A neuron mask rewrite uses the exact per‑row derivatives to find the rows where one neuron decides the output, takes the value it should have there from the label, and replaces the neuron's whole input set with the one that matches best. On [8,4,4] this raises MONK‑2 test accuracy from 77.3% to 95.5%, above the tree's 86.6%. Nothing was chosen on test, but this is one fixed configuration rather than one chosen by cross‑validation, so 82.5% stays the comparable number.
+
+**Key results**
+- **Exact backward pass:** 1.1–2.9× the cost of the one‑pass sweep in the sizes measured, and 11× faster than re‑simulation at width 32, depth 8 (Step 27).
+- **MONK's, 5‑fold CV, test accuracy over 10 seeds:** MONK‑1 98.1 ± 1.0 against the tree's 92.6; MONK‑2 82.5 ± 1.8 against 86.6; noisy MONK‑3 96.9 ± 0.5 against 89.8 (Step 25).
+- **Representability:** SAT proves that no [8,4] network computes MONK‑2, while an [8,4,4] one does (Step 34).
+- **Search:** across six shapes that can represent MONK‑2, mask rewrites fit its training set exactly in 39 of 120 runs, against 0 of 120 for the flip trainer, and reach 92–96% test (Step 35).
+
 ---
 
 ## What This Project Is
@@ -997,7 +1015,7 @@ width  depth   resim   stem   one-pass   resim/stem
 
 What this shows:
 
-- **The gap grows with size, as the complexity predicts.** Re‑simulation is `O(depth² × width³)`. Stem analysis costs the one‑pass sweep plus local work at the stems, and stays within about 2× of the one‑pass rule at every size measured. At width 32 and depth 8 it is 11× faster than re‑simulation.
+- **The gap grows with size, as the complexity predicts.** Re‑simulation is `O(depth² × width³)`. Stem analysis costs the one‑pass sweep plus local work at the stems, and costs 1.1–2.9× the one‑pass rule in the sizes measured. At width 32 and depth 8 it is 11× faster than re‑simulation.
 - **It doesn't speed up today's training noticeably.** On the MONK's networks the backward pass takes about 0.1 ms of a roughly 12 ms training step. Scoring candidates against the full dataset dominates (Step 10), and stem analysis is 1.1–1.3× faster there. The payoff is for wider and deeper networks than the current benchmarks use.
 - **This closes the opening question of the project.** The Boolean chain rule is the one‑pass sweep. It is exact except at reconvergent fan‑out, and fan‑out can be detected during that same sweep and resolved locally. Real backprop never resolves its linearization error. This version does, because a Boolean flip's effect on the next layer is always known exactly; only its effect after reconvergence needed extra work.
 
@@ -1691,7 +1709,7 @@ Within a single AND‑layer, where each weight belongs to exactly one neuron, no
 
 | | Standard backprop | This implementation |
 |---|---|---|
-| Cost per backward pass | `O(depth × width²)` | `O(depth² × width³)` with re‑simulation (derived here; measured in Step 12). Since Step 27: the one‑pass sweep plus local work at reconvergent fan‑out, within ~2× of one pass in the sizes measured |
+| Cost per backward pass | `O(depth × width²)` | `O(depth² × width³)` with re‑simulation (derived here; measured in Step 12). Since Step 27: the one‑pass sweep plus local work at reconvergent fan‑out, 1.1–2.9× the cost of one pass in the sizes measured |
 | Why | Cached local Jacobian, composed once per layer | Each earlier layer needs a growing resimulation through everything downstream |
 | vs. naive brute force (`O(depth² × width⁴)`, evaluate every weight by two full forward passes) | n/a | Still a real win — saves roughly a factor of `width` |
 
@@ -1864,7 +1882,7 @@ Use random subsets of error rows to compute derivative counts, improving scalabi
 
 ### 7. A genuinely O(depth) exact backward pass ✅ Mostly done (Steps 26–27)
 
-`backward_packed()` is now the one‑pass chain rule plus exact stem analysis. Its cost is the one‑pass sweep plus local work at reconvergent fan‑out, within about 2× of the one‑pass rule and 11× faster than re‑simulation at width 32, depth 8. What stays open is a worst‑case bound. A stem's trace never runs past its immediate post‑dominator, but in trained networks that is usually the output OR (Step 29). In practice traces are short: 78–86% of first‑layer stems settle within two layers. Step 32 gives a bound of `k + 1` layers for stage chains with narrow necks. Step 36 adds that in practice tracing is not the cost: on networks up to 4,116 neurons with fan‑out up to 84, traces run 1.3–5.1 layers and take about 2% of the backward pass. A worst‑case bound for general networks is still open.
+`backward_packed()` is now the one‑pass chain rule plus exact stem analysis. Its cost is the one‑pass sweep plus local work at reconvergent fan‑out, 1.1–2.9× the one‑pass rule's cost in the sizes measured, and 11× faster than re‑simulation at width 32, depth 8. What stays open is a worst‑case bound. A stem's trace never runs past its immediate post‑dominator, but in trained networks that is usually the output OR (Step 29). In practice traces are short: 78–86% of first‑layer stems settle within two layers. Step 32 gives a bound of `k + 1` layers for stage chains with narrow necks. Step 36 adds that in practice tracing is not the cost: on networks up to 4,116 neurons with fan‑out up to 84, traces run 1.3–5.1 layers and take about 2% of the backward pass. A worst‑case bound for general networks is still open.
 
 ### 8. Sparse weight storage ✅ Done (Step 37)
 
