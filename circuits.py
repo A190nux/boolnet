@@ -161,6 +161,21 @@ def and_twin(spec: list) -> list:
     return [('and',) + tuple(s[1:]) for s in spec]
 
 
+class SensContext:
+    """One exact backward sweep's results, kept for later joint requests
+    (README Step 40): sens[k][j], the layers' augmented inputs (aug) and
+    outputs (outs), the network output, all rows, the net's weight versions
+    when it was made, the backward pass's trace context and a memo of joint
+    masks."""
+    __slots__ = ('sens', 'aug', 'outs', 'final_out', 'full', 'versions',
+                 'trace_ctx', 'memo')
+
+    def __init__(self, sens, aug, outs, final_out, full, versions, trace_ctx):
+        self.sens, self.aug, self.outs = sens, aug, outs
+        self.final_out, self.full, self.versions = final_out, full, versions
+        self.trace_ctx, self.memo = trace_ctx, {}
+
+
 class Circuit:
     def __init__(self, n_inputs: int, spec: list, seed: int = 42,
                  density: float = DEFAULT_DENSITY):
@@ -389,8 +404,60 @@ class Circuit:
         comes for free."""
         return self.backward_packed(pd, None, stats, _sens_only=True)
 
+    def _versions(self):
+        return tuple(layer.version for layer in self.layers) + (tuple(self.out_w),)
+
+    def sensitivity_context(self, pd: PackedData, stats: dict = None) -> 'SensContext':
+        """neuron_sensitivities() plus what joint_sensitivities() needs to
+        trace sets of neurons later (README Step 40). A snapshot: valid only
+        until the next weight write."""
+        sens, aug, outs, ctx = self.backward_packed(pd, None, stats, _sens_only=True,
+                                                    _want_ctx=True)
+        y = 0
+        for j, w in enumerate(self.out_w):
+            if w:
+                y |= outs[-1][j]
+        return SensContext(sens, aug, outs, y & pd.full, pd.full, self._versions(), ctx)
+
+    def joint_sensitivities(self, ctx: 'SensContext', requests) -> list:
+        """For each (k, T) in `requests` (T: sorted distinct neurons of layer
+        k), the rows where flipping all of T together changes the network
+        output — exact, by the same set trace the backward pass uses for
+        stems and cut sets (README Step 40). Batched; memoized per context.
+        Raises ValueError if the net changed since `ctx` was made."""
+        if ctx.versions != self._versions():
+            raise ValueError("stale SensContext: the net changed since it was made")
+        last = len(self.layers) - 1
+        out = []
+        for k, T in requests:
+            T = tuple(T)
+            if (not 0 <= k <= last or not T or list(T) != sorted(set(T))
+                    or not 0 <= T[0] or T[-1] >= self.layer_widths[k]):
+                raise ValueError(f"bad joint request {(k, T)}")
+            key = (k, T)
+            v = ctx.memo.get(key)
+            if v is None:
+                if len(T) == 1:
+                    v = ctx.sens[k][T[0]]
+                elif ctx.trace_ctx is None:            # no rows
+                    v = 0
+                elif k == last:
+                    # The set trace starts after layer k, so for the last
+                    # layer evaluate the output OR directly.
+                    full, h, y = ctx.full, ctx.outs[last], 0
+                    for j, w in enumerate(self.out_w):
+                        if w:
+                            y |= (h[j] ^ full) if j in T else h[j]
+                    v = (y ^ ctx.final_out) & full
+                else:
+                    v = self._trace_stem(k, T, ctx.full, ctx.trace_ctx, None, None)
+                ctx.memo[key] = v
+            out.append(v)
+        return out
+
     def backward_packed(self, pd: PackedData, rows: int = None,
-                        stats: dict = None, _sens_only: bool = False) -> dict:
+                        stats: dict = None, _sens_only: bool = False,
+                        _want_ctx: bool = False) -> dict:
         """Exact {weight_id: row mask of ∂f/∂w = 1} (README Steps 27, 30-31).
 
         One backward sweep over layers. A hidden neuron's sensitivity is the
@@ -407,7 +474,10 @@ class Circuit:
         if pd.n_rows == 0 or rows == 0:
             if _sens_only:
                 aug_inputs, outputs = self._forward_cache(pd)
-                return [[0] * w for w in self.layer_widths], aug_inputs, outputs
+                sens0 = [[0] * w for w in self.layer_widths]
+                if _want_ctx:
+                    return sens0, aug_inputs, outputs, None
+                return sens0, aug_inputs, outputs
             return {}
         last = len(self.layers) - 1
         aug_inputs, outputs = self._forward_cache(pd)
@@ -528,6 +598,8 @@ class Circuit:
                         derivs[('layer', k, i, j)] = d
 
         if _sens_only:
+            if _want_ctx:
+                return sens, aug_inputs, outputs, ctx
             return sens, aug_inputs, outputs
         L = len(h_last)
         for j in range(L):

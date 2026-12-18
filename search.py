@@ -657,6 +657,30 @@ def brute_sensitivities(net, pd):
     return sens
 
 
+def brute_joint_sensitivity(net, pd, k, T):
+    """Rows where flipping the neurons T of layer k together changes the
+    output, by re-simulating the layers after k (README Step 40); the
+    reference for Circuit.joint_sensitivities()."""
+    full = pd.full
+    raw = pd.aug_masks[:net.n_inputs]
+    aug, outs = net._forward_cache(pd)
+
+    def final(outputs):
+        y = 0
+        for j, w in enumerate(net.out_w):
+            if w:
+                y |= outputs[-1][j]
+        return y
+
+    o = [list(x) for x in outs[:k + 1]]
+    for j in T:
+        o[k][j] = ~o[k][j] & full
+    for k2 in range(k + 1, len(net.layers)):
+        sig = net._signals(k2, o, raw)
+        o.append(net._eval_layer(k2, sig + [~x & full for x in sig], full))
+    return (final(o) ^ final(outs)) & full
+
+
 def _apply_mask(net, k, j, mask):
     if k == 'out':
         net.out_w = [int(i in mask) for i in range(len(net.out_w))]
