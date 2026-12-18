@@ -1,3 +1,5 @@
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25398597.svg)](https://doi.org/10.5281/zenodo.25398597)
+
 # Boolean Neural Network
 ### A from-scratch neural network where every weight, neuron, and operation is Boolean
 

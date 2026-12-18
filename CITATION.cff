@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: boolnet
+abstract: "A from-scratch neural network where every weight, neuron, and operation is Boolean."
+authors:
+  - given-names: Aly
+    family-names: Nasr
+version: 0.1.0
+date-released: 2026-12-18
+license: AGPL-3.0
+repository-code: "https://github.com/A190nux/boolnet"
+doi: 10.5281/zenodo.25398598
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25398598
+    description: "DOI of version 0.1.0"
+  - type: doi
+    value: 10.5281/zenodo.25398597
+    description: "Concept DOI for all versions"
