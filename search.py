@@ -31,6 +31,7 @@ their seed. Each search keeps and restores the best state it saw.
 
 import random
 import time
+from typing import NamedTuple
 
 try:                                     # optional: vectorized mask search
     import numpy as _np
@@ -493,68 +494,196 @@ def _restrict(cache, k, arr, sens, ints):
     return _LazyLits(packed), arr_r, out, (1 << S) - 1
 
 
-def best_rewrite(net, pd, k, j, cache=None, rows=False, multistart=False):
-    """(new loss, mask) for the best greedy rewrite of one neuron's mask
-    (k = 'out': the output OR's selection out_w), or None if the neuron has
-    no say on any row. `cache` = (sens, aug_inputs, outputs, output mask,
-    arrays) from rewrite_cache(); computed here if not given. rows=True
-    runs the climb on the neuron's decided rows only (Step 38; same
-    result)."""
-    if cache is None:
-        cache = rewrite_cache(net, pd)
-    sens_all, aug, outs, base = cache[:4]
-    full = pd.full
-    wrong = base ^ pd.y_mask
-    if k == 'out':
-        lits = list(outs[-1])
-        cur_val, sens, is_and = base, full, False
-        current = {i for i, w in enumerate(net.out_w) if w}
-        forbid = {}
+def _mask_value(lits, mask, full, is_and):
+    """The value (row mask) of the AND (or OR) of the literals in `mask`."""
+    if is_and:
+        v = full
+        for i in mask:
+            v &= lits[i]
     else:
-        cur_val = outs[k][j]
-        sens = sens_all[k][j]
-        if not sens:
-            return None
-        lits = aug[k]
-        layer = net.layers[k]
-        is_and = layer.kind == 'and'
-        current = set(layer.reqs()[j])
-        forbid = _forbid_map(layer.input_width)
-    # On sensitive rows the neuron should flip where the output is wrong.
+        v = 0
+        for i in mask:
+            v |= lits[i]
+    return v
+
+
+def _rewrite_given(lits, cur_val, sens, wrong, full, is_and, current, forbid, arr=None,
+                   starts=(), climb_on=None):
+    """The best greedy mask for one neuron whose say over the output is
+    `sens` (rows where flipping its value flips the output), with `wrong`
+    the rows the output currently gets wrong (README Steps 35, 40). On its
+    say rows it should take the value that makes the output right; the
+    climb picks the mask agreeing with most of them. Returns (new loss,
+    sorted mask, the neuron's new value, the new wrong rows) — exact, since
+    only this neuron's value changes. climb_on: (lits, arr, req1, req0,
+    full) to climb on instead (the row-restricted climb of Step 38)."""
     want = (cur_val ^ wrong) & full
     req1 = sens & want
     req0 = sens & ~want & full
-    arr = _literal_array(cache, k, lits, pd.n_rows)
+    if climb_on is None:
+        mask, sc = _best_mask(lits, req1, req0, full, is_and, current, forbid, arr, starts)
+    else:
+        lr, ar, r1, r0, fr = climb_on(req1, req0)
+        mask, sc = _best_mask(lr, r1, r0, fr, is_and, current, forbid, ar, starts)
+    new_loss = (wrong & ~sens).bit_count() + sens.bit_count() - sc
+    v = _mask_value(lits, mask, full, is_and)
+    return new_loss, tuple(sorted(mask)), v, wrong ^ (sens & (v ^ cur_val))
+
+
+def _neuron_job(step_in, k, j):
+    """(lits, current value, say, is_and, current mask, forbid map) of one
+    neuron of a StepInput, or None if it has no say on any row."""
+    if k == 'out':
+        return (list(step_in.vals[-1]), step_in.base, step_in.full, False,
+                set(step_in.masks['out']), {})
+    sens = step_in.sens[k][j]
+    if not sens:
+        return None
+    lits = step_in.lits[k]
+    return (lits, step_in.vals[k][j], sens, step_in.kinds[k] == 'and',
+            set(step_in.masks[k][j]), _forbid_map(len(lits)))
+
+
+def _single(step_in, loss_wrong, k, j, rows=False, multistart=False):
+    """(new loss, sorted mask, new wrong rows) for neuron (k, j)'s best
+    rewrite, or None if it has no say. Pure: reads only the StepInput."""
+    job = _neuron_job(step_in, k, j)
+    if job is None:
+        return None
+    lits, cur_val, sens, is_and, current, forbid = job
+    full = step_in.full
+    n_rows = full.bit_length()
+    arr = _literal_array(step_in, k, lits, n_rows)
+    starts, climb_on = (), None
     if multistart and k != 'out':
         # README Step 39: also climb from single literals — all of them
         # (multistart=True) or the `multistart` best-scoring ones alone
         if multistart is True:
             starts = [(i,) for i in range(len(lits))]
         else:
-            starts = [(i,) for i in _top_single_literals(lits, req1, req0, full, is_and,
-                                                         int(multistart))]
-        mask, s = _best_mask(lits, req1, req0, full, is_and, current, forbid, arr, starts)
+            want = (cur_val ^ loss_wrong) & full
+            starts = [(i,) for i in _top_single_literals(lits, sens & want, sens & ~want & full,
+                                                         full, is_and, int(multistart))]
     elif (rows and arr is not None and k != 'out'
-            and sens.bit_count() <= ROWS_MAX_SHARE * pd.n_rows):
-        lits_r, arr_r, (req1_r, req0_r), full_r = _restrict(cache, k, arr, sens, (req1, req0))
-        mask, s = _best_mask(lits_r, req1_r, req0_r, full_r, is_and, current, forbid, arr_r)
-    else:
-        mask, s = _best_mask(lits, req1, req0, full, is_and, current, forbid, arr)
-    new_loss = (wrong & ~sens).bit_count() + sens.bit_count() - s
-    return new_loss, mask
+            and sens.bit_count() <= ROWS_MAX_SHARE * n_rows):
+        def climb_on(req1, req0):
+            lits_r, arr_r, (r1, r0), full_r = _restrict(step_in, k, arr, sens, (req1, req0))
+            return lits_r, arr_r, r1, r0, full_r
+    nl, mask, _, new_wrong = _rewrite_given(lits, cur_val, sens, loss_wrong, full, is_and,
+                                            current, forbid, arr, starts, climb_on)
+    return nl, mask, new_wrong
+
+
+def best_rewrite(net, pd, k, j, cache=None, rows=False, multistart=False):
+    """(new loss, mask) for the best greedy rewrite of one neuron's mask
+    (k = 'out': the output OR's selection out_w), or None if the neuron has
+    no say on any row. `cache`: a StepInput from rewrite_cache(); computed
+    here if not given. rows=True runs the climb on the neuron's decided
+    rows only (Step 38; same result)."""
+    if cache is None:
+        cache = rewrite_cache(net, pd)
+    res = _single(cache, cache.base ^ cache.y, k, j, rows, multistart)
+    if res is None:
+        return None
+    return res[0], set(res[1])
+
+
+class StepInput(NamedTuple):
+    """Everything an update step reads (README Step 40, Design §4). The
+    first five fields keep the positional layout of the Step 36-39 cache
+    tuple. Masks are over cells — output o's rows in its own word-aligned
+    block — which for the single output (n_out = 1) are just the rows."""
+    sens: list          # sens[k][j]: cells where flipping neuron j of layer k flips the output
+    lits: list          # lits[k]: layer k's augmented literals (signals, then complements)
+    vals: list          # vals[k][j]: neuron values (rows)
+    base: int           # network output (cells)
+    arrays: dict        # per-step NumPy literal arrays, made on first use
+    ctx: object         # circuits.SensContext, for joint requests
+    masks: dict         # masks[k][j]: current literal tuple; masks['out']: selected last-layer neurons
+    kinds: list         # kinds[k]: 'and' / 'or'
+    y: int              # labels (cells)
+    full: int           # all cells
+    n_out: int          # outputs (1)
+
+
+class Edit(NamedTuple):
+    k: object           # layer index, or 'out' (the output OR's selection)
+    j: int              # neuron; for 'out', the output index (0)
+    mask: tuple         # sorted literal indices (for 'out': last-layer neurons)
+
+
+class Rewrite(NamedTuple):
+    new_loss: int
+    edits: tuple        # one Edit (single rewrite) or several in one layer (joint)
+    new_wrong: int      # predicted wrong cells after all edits
 
 
 def rewrite_cache(net, pd, stats=None):
-    """Everything a rewrite step needs, from one exact backward pass (which
+    """The StepInput of a rewrite step, from one exact backward pass (which
     includes the forward pass): every neuron's sensitivity, every layer's
-    augmented inputs and outputs, the network output, and a dict that
-    collects each layer's literals as a NumPy array when first needed."""
-    sens, aug, outs = net.neuron_sensitivities(pd, stats)
-    y = 0
-    for j, w in enumerate(net.out_w):
-        if w:
-            y |= outs[-1][j]
-    return sens, aug, outs, y, {}
+    augmented inputs and outputs, the network output, a dict that collects
+    each layer's literals as a NumPy array when first needed, the backward
+    context for joint requests, and a snapshot of every neuron's mask."""
+    ctx = net.sensitivity_context(pd, stats)
+    masks = {k: [tuple(r) for r in layer.reqs()] for k, layer in enumerate(net.layers)}
+    masks['out'] = tuple(j for j, w in enumerate(net.out_w) if w)
+    return StepInput(ctx.sens, ctx.aug, ctx.outs, ctx.final_out, {}, ctx, masks,
+                     list(net.kinds), pd.y_mask, pd.full, 1)
+
+
+def _rewrite_of(step_in, k, j, nl, mask, new_wrong):
+    return Rewrite(nl, (Edit(k, 0 if k == 'out' else j, tuple(sorted(mask))),), new_wrong)
+
+
+def best_update(step_in, loss, joint=None, mode='plain', multistart=False, profile=None):
+    """The best improving update from one StepInput (README Step 40): a
+    Rewrite with the lowest new loss, or None if nothing lowers `loss`.
+    Pure: reads only step_in. With joint=None, the single-neuron rewrite
+    search of best_rewrite_step (same choice). mode: 'plain' or 'rows'
+    (Step 38); multistart as in Step 39."""
+    if step_in.n_out != 1:
+        raise NotImplementedError("one output only (README Step 40, Design §4)")
+    sens_all = step_in.sens
+    wrong = step_in.base ^ step_in.y
+    order = []
+    idx = 0                           # position in _neurons order (ties)
+    for k, sk in enumerate(sens_all):
+        for j, sens in enumerate(sk):
+            if sens:
+                if profile is not None:
+                    profile['scored'] = profile.get('scored', 0) + 1
+                lb = (wrong & ~sens).bit_count()
+                if lb < loss:
+                    order.append((lb, idx, k, j))
+            idx += 1
+    if profile is not None:
+        profile['scored'] = profile.get('scored', 0) + 1
+    if 0 < loss:
+        order.append((0, idx, 'out', None))
+    order.sort(key=lambda t: (t[0], t[1]))
+    best = None                       # (new loss, idx, k, j, mask, new wrong)
+    for lb, idx, k, j in order:
+        if best is not None and (lb > best[0] or (lb == best[0] and idx > best[1])):
+            if lb > best[0]:
+                break
+            continue
+        res = _single(step_in, wrong, k, j, rows=(mode == 'rows'), multistart=multistart)
+        if profile is not None:
+            profile['searched'] = profile.get('searched', 0) + 1
+        if res is None:
+            continue
+        nl, mask, nw = res
+        if nl < loss and (best is None or (nl, idx) < (best[0], best[1])):
+            best = (nl, idx, k, j, mask, nw)
+    if best is None:
+        return None
+    return _rewrite_of(step_in, best[2], best[3], best[0], best[4], best[5])
+
+
+def apply_rewrite(net, rw):
+    """Apply every edit of a Rewrite to the net."""
+    for e in rw.edits:
+        _apply_mask(net, e.k, None if e.k == 'out' else e.j, e.mask)
 
 
 def _literal_array(cache, k, lits, n_rows):
@@ -590,39 +719,11 @@ def best_rewrite_step(net, pd, loss, cache, profile=None, mode='plain', multista
     bound-ordered early stop, only the lb < loss filter). Same answer."""
     if mode == 'batch' and _np is not None and USE_NUMPY:
         return _best_rewrite_step_batch(net, pd, loss, cache, profile)
-    sens_all, _, _, base = cache[:4]
-    wrong = base ^ pd.y_mask
-    order = []
-    for idx, (k, j) in enumerate(_neurons(net)):
-        if k == 'out':
-            lb = 0
-        else:
-            sens = sens_all[k][j]
-            if not sens:
-                continue
-            lb = (wrong & ~sens).bit_count()
-        if profile is not None:
-            profile['scored'] = profile.get('scored', 0) + 1
-        if lb < loss:
-            order.append((lb, idx, k, j))
-    order.sort(key=lambda t: (t[0], t[1]))
-    best = None                       # (new loss, idx, k, j, mask)
-    for lb, idx, k, j in order:
-        if best is not None and (lb > best[0] or (lb == best[0] and idx > best[1])):
-            if lb > best[0]:
-                break
-            continue
-        res = best_rewrite(net, pd, k, j, cache, rows=(mode == 'rows'), multistart=multistart)
-        if profile is not None:
-            profile['searched'] = profile.get('searched', 0) + 1
-        if res is None:
-            continue
-        nl, mask = res
-        if nl < loss and (best is None or (nl, idx) < (best[0], best[1])):
-            best = (nl, idx, k, j, mask)
-    if best is None:
+    rw = best_update(cache, loss, mode=mode, multistart=multistart, profile=profile)
+    if rw is None:
         return None
-    return best[0], best[2], best[3], best[4]
+    (e,) = rw.edits
+    return rw.new_loss, e.k, (None if e.k == 'out' else e.j), set(e.mask)
 
 
 def brute_sensitivities(net, pd):
@@ -690,6 +791,34 @@ def _apply_mask(net, k, j, mask):
         layer.W[i][j] = int(i in mask)
 
 
+def _step_update(net, pd, loss, cache, profile, mode):
+    """One step's best single rewrite as a Rewrite (Step 38's 'batch' mode
+    keeps its own path, which reads the net)."""
+    if mode == 'batch' and _np is not None and USE_NUMPY:
+        c = _best_rewrite_step_batch(net, pd, loss, cache, profile)
+        if c is None:
+            return None
+        nl, k, j, mask = c
+        lits, cur_val, sens, is_and = _neuron_job(cache, k, j)[:4]
+        v = _mask_value(lits, mask, cache.full, is_and)
+        new_wrong = (cache.base ^ cache.y) ^ (sens & (v ^ cur_val))
+        return _rewrite_of(cache, k, j, nl, mask, new_wrong)
+    return best_update(cache, loss, mode=mode, profile=profile)
+
+
+def _apply_checked(net, pd, rw):
+    """Apply a Rewrite; the forward pass must give exactly the predicted
+    wrong rows (README Step 40). Returns the new loss."""
+    apply_rewrite(net, rw)
+    err = errors_mask(net, pd)
+    loss = err.bit_count()
+    if loss != rw.new_loss:
+        raise AssertionError(f"rewrite predicted {rw.new_loss} errors, got {loss}")
+    if err != rw.new_wrong:
+        raise AssertionError("rewrite predicted the wrong error rows")
+    return loss
+
+
 def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
                    max_time=None, profile=None, kick_draw='lazy',
                    mask_mode='plain', trace=None, multistart=False):
@@ -735,9 +864,9 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
         t0 = clock()
         cache = rewrite_cache(net, pd, profile)
         t1 = clock()
-        cand = best_rewrite_step(net, pd, loss, cache, profile, mask_mode)
+        cand = _step_update(net, pd, loss, cache, profile, mask_mode)
         if cand is None and multistart and multistart != 'restart':
-            cand = best_rewrite_step(net, pd, loss, cache, None, 'plain', multistart=multistart)
+            cand = best_update(cache, loss, multistart=multistart)
             if profile is not None:
                 profile['multistart_steps'] = profile.get('multistart_steps', 0) + 1
                 profile['multistart_hits'] = profile.get('multistart_hits', 0) + (cand is not None)
@@ -746,11 +875,7 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
             profile['masks_s'] = profile.get('masks_s', 0) + clock() - t1
             profile['steps'] = profile.get('steps', 0) + 1
         if cand is not None:
-            nl, k, j, mask = cand
-            _apply_mask(net, k, j, mask)
-            loss = errors_mask(net, pd).bit_count()
-            if loss != nl:
-                raise AssertionError(f"rewrite predicted {nl} errors, got {loss}")
+            loss = _apply_checked(net, pd, cand)
         else:
             since += 1
             if profile is not None:
@@ -762,17 +887,12 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
                 if multistart == 'restart' and best < tried:
                     # once per best state: climb from every literal (Step 39)
                     tried = best
-                    c = best_rewrite_step(net, pd, best, rewrite_cache(net, pd), None,
-                                          'plain', multistart=True)
+                    c = best_update(rewrite_cache(net, pd), best, multistart=True)
                     if profile is not None:
                         profile['multistart_steps'] = profile.get('multistart_steps', 0) + 1
                         profile['multistart_hits'] = profile.get('multistart_hits', 0) + (c is not None)
                     if c is not None:
-                        nl, k, j, mask = c
-                        _apply_mask(net, k, j, mask)
-                        loss = errors_mask(net, pd).bit_count()
-                        if loss != nl:
-                            raise AssertionError(f"rewrite predicted {nl} errors, got {loss}")
+                        loss = _apply_checked(net, pd, c)
                         r.note(loss, step)
                         best, best_state = loss, net.get_state()
                         if trace is not None:
