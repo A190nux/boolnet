@@ -18,7 +18,9 @@ counts. The searches are:
                 *should* take there (the label decides); a greedy cover then
                 picks the mask (an AND or OR of its input literals) that
                 agrees with the most of them. The change in loss is exact,
-                since only that neuron's value changes.
+                since only that neuron's value changes. Optionally (joint=,
+                README Step 40) two neurons of one layer are rewritten
+                together, scored exactly from their joint flip sensitivity.
 
 All three use one fact about the exact backward pass: called on all rows,
 it gives for every weight the exact rows where flipping it changes the
@@ -796,19 +798,24 @@ def _apply_mask(net, k, j, mask):
         layer.W[i][j] = int(i in mask)
 
 
-def _step_update(net, pd, loss, cache, profile, mode):
-    """One step's best single rewrite as a Rewrite (Step 38's 'batch' mode
-    keeps its own path, which reads the net)."""
+def _step_update(net, pd, loss, cache, profile, mode, joint=None):
+    """One step's best update as a Rewrite: the best single rewrite, and
+    with `joint` (JointOpts) a pair rewrite if strictly better. Step 38's
+    'batch' mode keeps its own single path, which reads the net."""
     if mode == 'batch' and _np is not None and USE_NUMPY:
         c = _best_rewrite_step_batch(net, pd, loss, cache, profile)
-        if c is None:
-            return None
-        nl, k, j, mask = c
-        lits, cur_val, sens, is_and = _neuron_job(cache, k, j)[:4]
-        v = _mask_value(lits, mask, cache.full, is_and)
-        new_wrong = (cache.base ^ cache.y) ^ (sens & (v ^ cur_val))
-        return _rewrite_of(cache, k, j, nl, mask, new_wrong)
-    return best_update(cache, loss, mode=mode, profile=profile)
+        single = None
+        if c is not None:
+            nl, k, j, mask = c
+            lits, cur_val, sens, is_and = _neuron_job(cache, k, j)[:4]
+            v = _mask_value(lits, mask, cache.full, is_and)
+            new_wrong = (cache.base ^ cache.y) ^ (sens & (v ^ cur_val))
+            single = _rewrite_of(cache, k, j, nl, mask, new_wrong)
+        if joint is None:
+            return single
+        pair = _pair_step(cache, loss if single is None else single.new_loss, joint, profile)
+        return single if pair is None else pair
+    return best_update(cache, loss, joint=joint, mode=mode, profile=profile)
 
 
 def _apply_checked(net, pd, rw):
@@ -826,7 +833,8 @@ def _apply_checked(net, pd, rw):
 
 def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
                    max_time=None, profile=None, kick_draw='lazy',
-                   mask_mode='plain', trace=None, multistart=False):
+                   mask_mode='plain', trace=None, multistart=False, joint=None,
+                   joint_pool=6, joint_budget=8, joint_rounds=4):
     """Each step computes the best greedy mask rewrite of every neuron and
     applies the best one if it lowers the loss. When none does, flip `kick`
     random safe weights and continue; after `patience` kicks without a new
@@ -850,7 +858,20 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
     improves, search again climbing each neuron from every single literal
     too (True) or from the n best single literals (an int), before
     kicking; 'restart' does the full version only when the search returns
-    to its best state, once per best state."""
+    to its best state, once per best state.
+
+    joint (README Step 40): also try pair rewrites — two neurons of one
+    layer rewritten together, by joint Boolean target propagation (see
+    _pair_step; joint_pool, joint_budget, joint_rounds are its JointOpts).
+    'stuck': on a step where no single rewrite improves (after any per-step
+    multistart), before kicking; 'restart': once per best state, when the
+    search returns to it (after multistart='restart', if that is on);
+    'always': every step, applied when strictly better than the best
+    single. None (default): off, runs as before."""
+    if joint not in (None, 'stuck', 'restart', 'always'):
+        raise ValueError(f"joint must be None, 'stuck', 'restart' or 'always', not {joint!r}")
+    jopts = JointOpts(joint_pool, joint_budget, joint_rounds) if joint else None
+    tried_pair = float('inf')     # best loss already pair-searched at a restart
     rng = random.Random(seed)
     clock = time.perf_counter
     t_start = clock()
@@ -869,18 +890,23 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
         t0 = clock()
         cache = rewrite_cache(net, pd, profile)
         t1 = clock()
-        cand = _step_update(net, pd, loss, cache, profile, mask_mode)
+        cand = _step_update(net, pd, loss, cache, profile, mask_mode,
+                            jopts if joint == 'always' else None)
         if cand is None and multistart and multistart != 'restart':
             cand = best_update(cache, loss, multistart=multistart)
             if profile is not None:
                 profile['multistart_steps'] = profile.get('multistart_steps', 0) + 1
                 profile['multistart_hits'] = profile.get('multistart_hits', 0) + (cand is not None)
+        if cand is None and joint == 'stuck':
+            cand = _pair_step(cache, loss, jopts, profile)
         if profile is not None:
             profile['sens_s'] = profile.get('sens_s', 0) + t1 - t0
             profile['masks_s'] = profile.get('masks_s', 0) + clock() - t1
             profile['steps'] = profile.get('steps', 0) + 1
         if cand is not None:
             loss = _apply_checked(net, pd, cand)
+            if profile is not None and len(cand.edits) > 1:
+                profile['pair_hits'] = profile.get('pair_hits', 0) + 1
         else:
             since += 1
             if profile is not None:
@@ -889,6 +915,7 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
             if since >= patience:
                 net.set_state(best_state)
                 since = 0
+                c = None
                 if multistart == 'restart' and best < tried:
                     # once per best state: climb from every literal (Step 39)
                     tried = best
@@ -896,13 +923,19 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
                     if profile is not None:
                         profile['multistart_steps'] = profile.get('multistart_steps', 0) + 1
                         profile['multistart_hits'] = profile.get('multistart_hits', 0) + (c is not None)
-                    if c is not None:
-                        loss = _apply_checked(net, pd, c)
-                        r.note(loss, step)
-                        best, best_state = loss, net.get_state()
-                        if trace is not None:
-                            trace.append((clock() - t_start, step, best))
-                        continue
+                if c is None and joint == 'restart' and best < tried_pair:
+                    # once per best state: pair rewrites (Step 40)
+                    tried_pair = best
+                    c = _pair_step(rewrite_cache(net, pd), best, jopts, profile)
+                    if c is not None and profile is not None and len(c.edits) > 1:
+                        profile['pair_hits'] = profile.get('pair_hits', 0) + 1
+                if c is not None:
+                    loss = _apply_checked(net, pd, c)
+                    r.note(loss, step)
+                    best, best_state = loss, net.get_state()
+                    if trace is not None:
+                        trace.append((clock() - t_start, step, best))
+                    continue
             _kick(net, rng, wids, kick, kick_draw)
             if profile is not None:
                 profile['kick_s'] = profile.get('kick_s', 0) + clock() - t2
@@ -1047,6 +1080,8 @@ def _pair_step(step_in, threshold, opts, profile=None):
         js = sorted(j for _, j in cands[:opts.pool])
         reqs += [(k, (a, b)) for a, b in itertools.combinations(js, 2)]
     if not reqs:
+        if profile is not None:
+            profile['pair_steps'] = profile.get('pair_steps', 0) + 1
         return None
     t1 = clock()
     joint = step_in.ctx.joint(reqs)
@@ -1068,7 +1103,7 @@ def _pair_step(step_in, threshold, opts, profile=None):
         if rw is not None:
             best, best_loss = rw, rw.new_loss
     if profile is not None:
-        for key, v in (('pairs_traced', len(reqs)), ('pairs_skipped', skipped),
+        for key, v in (('pair_steps', 1), ('pairs_traced', len(reqs)), ('pairs_skipped', skipped),
                        ('pairs_searched', searched), ('trace_s', t2 - t1),
                        ('pair_s', clock() - t0)):
             profile[key] = profile.get(key, 0) + v

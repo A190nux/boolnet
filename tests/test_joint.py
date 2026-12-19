@@ -551,5 +551,86 @@ class TestPairStep(unittest.TestCase):
             Circuit.joint_sensitivities = orig
 
 
+def no_time(r):
+    return {k: v for k, v in r.items() if k not in ('time_s', 'fit_s')}
+
+
+class TestJointSearch(unittest.TestCase):
+    def test_joint_off_is_identical(self):
+        tr, _, _ = tasks.teacher_task(64, [16, 8], 2000, 10, seed=0)
+        mux, _ = tasks.multiplexer(4, 1000, 10, seed=0)
+        cases = [(17, stage_chain_spec(1, 3, 4, neck=4), monk2(), 200),
+                 (64, [('and', 32, False), ('and', 16, False)], PackedData(tr), 40),
+                 (20, [('and', 16, False)], PackedData(mux), 40)]
+        for n, spec, pd, steps in cases:
+            for seed in range(3):
+                a, b = Circuit(n, spec, seed=seed), Circuit(n, spec, seed=seed)
+                ra = search.rewrite_search(a, pd, max_steps=steps, seed=seed, kick=4)
+                rb = search.rewrite_search(b, pd, max_steps=steps, seed=seed, kick=4, joint=None)
+                self.assertEqual(no_time(ra), no_time(rb))
+                self.assertEqual(a.get_state(), b.get_state())
+
+    def test_joint_modes_exact_and_never_worse(self):
+        pd = monk2()
+        # restarts are rare (2-5 per run) and ~10% find a pair: run that
+        # mode where they do (shared [8,4,4]), the others on a chain
+        for mode, spec, steps in (('stuck', stage_chain_spec(1, 3, 4, neck=4), 250),
+                                  ('always', stage_chain_spec(1, 3, 4, neck=4), 150),
+                                  ('restart', SHARED, 400)):
+            pairs = 0
+            for seed in range(3):
+                net = Circuit(17, spec, seed=seed)
+                start = search.errors_mask(net, pd).bit_count()
+                prof = {}
+                r = search.rewrite_search(net, pd, max_steps=steps, seed=seed, kick=4, patience=20,
+                                          joint=mode, profile=prof)
+                end = search.errors_mask(net, pd).bit_count()
+                self.assertLessEqual(end, start)
+                self.assertEqual(end, r['best'])
+                self.assertFalse(net.has_contradiction())
+                self.assertGreater(prof.get('pair_steps', 0), 0, mode)
+                pairs += prof.get('pair_hits', 0)
+            self.assertGreater(pairs, 0, mode)
+
+    def test_joint_reproducible(self):
+        pd = monk2()
+        for mode in ('stuck', 'always'):
+            out = []
+            for _ in range(2):
+                net = Circuit(17, SHARED, seed=5)
+                r = search.rewrite_search(net, pd, max_steps=300, seed=5, kick=4, patience=20,
+                                          joint=mode)
+                out.append((no_time(r), net.get_state()))
+            self.assertEqual(out[0], out[1])
+
+    def test_joint_finds_xor(self):
+        net, pd = xor_net()
+        r = search.rewrite_search(net, pd, max_steps=5, seed=0, kick=0, joint='stuck')
+        self.assertEqual(r['best'], 0)
+        self.assertLessEqual(r['fit_step'], 2)
+        net, pd = xor_net()
+        r = search.rewrite_search(net, pd, max_steps=5, seed=0, kick=0)
+        self.assertEqual(r['best'], 1)
+
+    def test_joint_bad_mode(self):
+        net, pd = xor_net()
+        with self.assertRaises(ValueError):
+            search.rewrite_search(net, pd, max_steps=5, joint='sometimes')
+
+    def test_joint_time_cap(self):
+        import time
+        tr, _, _ = tasks.teacher_task(128, [32, 16], 2000, 10, seed=0)
+        pd = PackedData(tr)
+        net = Circuit(128, [('and', 32, False), ('and', 16, False)], seed=0)
+        t = time.perf_counter()
+        search.rewrite_search(net, pd, max_steps=10 ** 9, seed=0, kick=4, joint='always',
+                              max_time=0.5)
+        elapsed = time.perf_counter() - t
+        t = time.perf_counter()
+        search.rewrite_search(net, pd, max_steps=1, seed=1, kick=4, joint='always')
+        one = time.perf_counter() - t
+        self.assertLess(elapsed, 0.5 + 2 * one + 0.05)
+
+
 if __name__ == '__main__':
     unittest.main()
