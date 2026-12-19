@@ -422,5 +422,134 @@ class TestPairRewrite(unittest.TestCase):
             self.assertEqual(search._separable(Ca & ~Cb, Cb & ~Ca, (Ca ^ Cb) & (Ca | Cb)), True)
 
 
+def pool_pairs(rc, pool):
+    """The pool rule of Design §1 (with the Task 4 ruling), re-derived: per
+    layer, the sensitive neurons by (|W & ~C_j|, j), first `pool`; all pairs."""
+    W = rc.base ^ rc.y
+    out = []
+    for k, sk in enumerate(rc.sens):
+        cands = sorted(((W & ~c).bit_count(), j) for j, c in enumerate(sk) if c)[:pool]
+        js = sorted(j for _, j in cands)
+        out += [(k, p) for p in itertools.combinations(js, 2)]
+    return out
+
+
+_STATES = {}
+
+
+def step_states():
+    """30 MONK-2 states 150 rewrite steps in (past the early phase where
+    single rewrites still improve on most steps)."""
+    pd = monk2()
+    for si, spec in enumerate(MONK_SHAPES):
+        for seed in range(5):
+            if (si, seed) not in _STATES:
+                _STATES[(si, seed)] = trained(17, spec, pd, seed, steps=150).get_state()
+            net = Circuit(17, spec, seed=seed)
+            net.set_state(_STATES[(si, seed)])
+            yield net, pd
+
+
+def kicked_states():
+    """step_states() after 4 random flips each, so single rewrites improve."""
+    for i, (net, pd) in enumerate(step_states()):
+        search._kick(net, random.Random(i), list(net.all_weight_ids()), 4)
+        yield net, pd
+
+
+class TestPairStep(unittest.TestCase):
+    def test_pair_step_order_and_pruning(self):
+        found = 0
+        opts = search.JointOpts(budget=10 ** 9)
+        for net, pd in step_states():
+            rc = search.rewrite_cache(net, pd)
+            W = rc.base ^ rc.y
+            loss = W.bit_count()
+            got = search._pair_step(rc, loss, opts)
+            cand = []
+            for k, (a, b) in pool_pairs(rc, opts.pool):
+                Ca, Cb, Cab = rc.sens[k][a], rc.sens[k][b], joint_of(net, rc, k, (a, b))
+                if not search._separable(Ca, Cb, Cab):
+                    cand.append(((W & ~(Ca | Cb | Cab)).bit_count(), k, a, b, Cab))
+            want = None
+            for lb, k, a, b, Cab in sorted(cand, key=lambda t: t[:4]):
+                rw = search.best_pair_rewrite(rc, BIG, k, (a, b), Cab, opts.rounds)
+                if rw is not None and rw.new_loss < (loss if want is None else want.new_loss):
+                    want = rw
+            self.assertEqual(got, want)
+            found += got is not None
+        self.assertGreater(found, 5)
+
+    def test_best_update_prefers_single_on_tie(self):
+        opts = search.JointOpts(budget=10 ** 9)
+        ties = 0
+        for net, pd in itertools.chain(step_states(), kicked_states()):
+            rc = search.rewrite_cache(net, pd)
+            loss = (rc.base ^ rc.y).bit_count()
+            single = search.best_update(rc, loss)
+            pair = search._pair_step(rc, BIG, opts)
+            if single is None or pair is None or pair.new_loss != single.new_loss:
+                continue
+            ties += 1
+            self.assertEqual(search.best_update(rc, loss, joint=opts), single)
+        self.assertGreater(ties, 0)
+
+    def test_best_update_takes_strictly_better_pair(self):
+        net, pd = xor_net()
+        rc = search.rewrite_cache(net, pd)
+        rw = search.best_update(rc, 1, joint=search.JointOpts())
+        self.assertEqual((rw.new_loss, len(rw.edits)), (0, 2))
+        better = 0
+        for net, pd in itertools.chain(step_states(), kicked_states()):
+            rc = search.rewrite_cache(net, pd)
+            loss = (rc.base ^ rc.y).bit_count()
+            single = search.best_update(rc, loss)
+            rw = search.best_update(rc, loss, joint=search.JointOpts(budget=10 ** 9))
+            if single is None:
+                self.assertTrue(rw is None or rw.new_loss < loss)
+            else:
+                self.assertLessEqual(rw.new_loss, single.new_loss)
+                if rw != single:
+                    better += 1
+                    self.assertLess(rw.new_loss, single.new_loss)
+        self.assertGreater(better, 0)
+
+    def test_pair_step_never_worse(self):
+        for net, pd in step_states():
+            rc = search.rewrite_cache(net, pd)
+            loss = (rc.base ^ rc.y).bit_count()
+            for th in (loss, loss - 1, loss // 2):
+                for budget in (1, 8):
+                    rw = search._pair_step(rc, th, search.JointOpts(budget=budget))
+                    self.assertTrue(rw is None or rw.new_loss < th, (th, rw))
+
+    def test_pool_is_one_batched_request(self):
+        calls = []
+        orig = Circuit.joint_sensitivities
+
+        def spy(self, ctx, requests):
+            calls.append(list(requests))
+            return orig(self, ctx, requests)
+
+        Circuit.joint_sensitivities = spy
+        try:
+            for net, pd in step_states():
+                rc = search.rewrite_cache(net, pd)
+                loss = (rc.base ^ rc.y).bit_count()
+                calls.clear()
+                prof = {}
+                search._pair_step(rc, loss, search.JointOpts(), prof)
+                pairs = pool_pairs(rc, 6)
+                self.assertEqual(len(calls), 1 if pairs else 0)
+                if pairs:
+                    self.assertEqual(sorted(calls[0]), sorted(pairs))
+                    self.assertEqual(prof['pairs_traced'], len(pairs))
+                    self.assertLessEqual(prof.get('pairs_searched', 0), 8)
+                    for key in ('pairs_skipped', 'pair_s', 'trace_s'):
+                        self.assertIn(key, prof)
+        finally:
+            Circuit.joint_sensitivities = orig
+
+
 if __name__ == '__main__':
     unittest.main()

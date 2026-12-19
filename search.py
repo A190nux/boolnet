@@ -29,6 +29,7 @@ Budgets are counted in moves, not seconds, so runs are reproducible from
 their seed. Each search keeps and restores the best state it saw.
 """
 
+import itertools
 import random
 import time
 from typing import NamedTuple
@@ -675,9 +676,13 @@ def best_update(step_in, loss, joint=None, mode='plain', multistart=False, profi
         nl, mask, nw = res
         if nl < loss and (best is None or (nl, idx) < (best[0], best[1])):
             best = (nl, idx, k, j, mask, nw)
-    if best is None:
-        return None
-    return _rewrite_of(step_in, best[2], best[3], best[0], best[4], best[5])
+    single = None if best is None else _rewrite_of(step_in, best[2], best[3], best[0],
+                                                   best[4], best[5])
+    if joint is None:
+        return single
+    # pairs must beat the best single strictly: at equal loss, fewer edits
+    pair = _pair_step(step_in, loss if single is None else single.new_loss, joint, profile)
+    return single if pair is None else pair
 
 
 def apply_rewrite(net, rw):
@@ -1010,6 +1015,64 @@ def best_pair_rewrite(step_in, loss_threshold, k, pair, C_ab, rounds=4, trace=No
     if not edits:
         return None
     return Rewrite(L, edits, new_wrong)
+
+
+class JointOpts(NamedTuple):
+    """Pair-step settings (README Step 40): per-layer pool of candidate
+    neurons, most pairs climbed per step, alternation rounds per pair."""
+    pool: int = 6
+    budget: int = 8
+    rounds: int = 4
+
+
+def _pair_step(step_in, threshold, opts, profile=None):
+    """The best pair rewrite with new loss below `threshold`, or None
+    (README Step 40, Design §1). Per layer, the pool is the first
+    `opts.pool` sensitive neurons by their single bound |W & ~C_j|, ties to
+    the lower index. All the pools' pairs
+    get their joint masks in one batched request; pairs whose loss splits
+    into two single rewrites are skipped; the rest are climbed in order of
+    the exact pair bound |W & ~(C_a | C_b | C_ab)| until it can't beat the
+    best found, or `opts.budget` pairs have been climbed. Ties: the first
+    found."""
+    clock = time.perf_counter
+    t0 = clock()
+    sens = step_in.sens
+    W = step_in.base ^ step_in.y
+    reqs = []
+    for k, sk in enumerate(sens):
+        # no `bound < loss` filter: a pair can fix rows neither neuron
+        # decides alone (on C_ab only) — the XOR case of Design §0
+        cands = sorted(((W & ~c).bit_count(), j) for j, c in enumerate(sk) if c)
+        js = sorted(j for _, j in cands[:opts.pool])
+        reqs += [(k, (a, b)) for a, b in itertools.combinations(js, 2)]
+    if not reqs:
+        return None
+    t1 = clock()
+    joint = step_in.ctx.joint(reqs)
+    t2 = clock()
+    order, skipped = [], 0
+    for (k, (a, b)), C_ab in zip(reqs, joint):
+        C_a, C_b = sens[k][a], sens[k][b]
+        if _separable(C_a, C_b, C_ab):
+            skipped += 1
+            continue
+        order.append(((W & ~(C_a | C_b | C_ab)).bit_count(), k, a, b, C_ab))
+    order.sort(key=lambda t: t[:4])
+    best, best_loss, searched = None, threshold, 0
+    for lb, k, a, b, C_ab in order:
+        if lb >= best_loss or searched >= opts.budget:
+            break
+        searched += 1
+        rw = best_pair_rewrite(step_in, best_loss, k, (a, b), C_ab, opts.rounds)
+        if rw is not None:
+            best, best_loss = rw, rw.new_loss
+    if profile is not None:
+        for key, v in (('pairs_traced', len(reqs)), ('pairs_skipped', skipped),
+                       ('pairs_searched', searched), ('trace_s', t2 - t1),
+                       ('pair_s', clock() - t0)):
+            profile[key] = profile.get(key, 0) + v
+    return best
 
 
 # ─────────────────────────────────────────────────────────────────────────────

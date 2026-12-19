@@ -166,14 +166,18 @@ class SensContext:
     (README Step 40): sens[k][j], the layers' augmented inputs (aug) and
     outputs (outs), the network output, all rows, the net's weight versions
     when it was made, the backward pass's trace context and a memo of joint
-    masks."""
+    masks, and the net itself (for joint requests)."""
     __slots__ = ('sens', 'aug', 'outs', 'final_out', 'full', 'versions',
-                 'trace_ctx', 'memo')
+                 'trace_ctx', 'memo', 'net')
 
-    def __init__(self, sens, aug, outs, final_out, full, versions, trace_ctx):
+    def __init__(self, sens, aug, outs, final_out, full, versions, trace_ctx, net=None):
         self.sens, self.aug, self.outs = sens, aug, outs
         self.final_out, self.full, self.versions = final_out, full, versions
-        self.trace_ctx, self.memo = trace_ctx, {}
+        self.trace_ctx, self.memo, self.net = trace_ctx, {}, net
+
+    def joint(self, requests):
+        """net.joint_sensitivities(self, requests)."""
+        return self.net.joint_sensitivities(self, requests)
 
 
 class Circuit:
@@ -417,7 +421,7 @@ class Circuit:
         for j, w in enumerate(self.out_w):
             if w:
                 y |= outs[-1][j]
-        return SensContext(sens, aug, outs, y & pd.full, pd.full, self._versions(), ctx)
+        return SensContext(sens, aug, outs, y & pd.full, pd.full, self._versions(), ctx, self)
 
     def joint_sensitivities(self, ctx: 'SensContext', requests) -> list:
         """For each (k, T) in `requests` (T: sorted distinct neurons of layer
