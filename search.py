@@ -913,6 +913,106 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 4. Joint rewrites: two neurons of a layer together (README Step 40)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# For neurons a, b of one layer, the exact backward pass gives C_a, C_b (rows
+# where flipping one changes the output) and C_ab (flipping both). Neither
+# reads the other, so their new values are just their new masks, and with
+# da, db the rows where each value changes, the output changes exactly on
+# Δ(da, db). Given b's new mask, a's say and the wrong rows are exact too
+# (_conditional), so the single-neuron climb runs unchanged on them. A pair
+# rewrite first climbs one neuron on optimistic targets (what it should do
+# if the other were free on every row), then alternates conditional climbs.
+
+def _pair_change(C_a, C_b, C_ab, da, db):
+    """Rows where the output changes when a's value changes on da and b's on db."""
+    return (da & ~db & C_a) | (~da & db & C_b) | (da & db & C_ab)
+
+
+def _conditional(C_self, C_other, C_ab, W, d_other):
+    """(say, wrong rows) of one neuron of a pair, given the other's value
+    changes on d_other: its say is where its flip still changes the output,
+    the wrong rows are those with the other's change applied."""
+    return ((~d_other & C_self) | (d_other & (C_other ^ C_ab)), W ^ (d_other & C_other))
+
+
+def _optimistic(C_self, C_other, C_ab, W, full):
+    """(say, wrong rows) for one neuron of a pair if the other could take
+    the best value on every row: on rows where only one of its two values
+    can end right, it should take that one ('wrong' = it must flip)."""
+    ok0 = (~W | ~(W ^ C_other)) & full                   # keep: right for some move of the other
+    ok1 = (~(W ^ C_self) | ~(W ^ C_ab)) & full           # flip: likewise
+    S = ok0 ^ ok1
+    return S, S & ok1
+
+
+def _separable(C_a, C_b, C_ab):
+    """The pair's loss splits into two independent single rewrites: no row
+    on which both have a say, and flipping both = flipping each."""
+    return not (C_a & C_b) and C_ab == (C_a | C_b)
+
+
+def best_pair_rewrite(step_in, loss_threshold, k, pair, C_ab, rounds=4, trace=None):
+    """The best joint rewrite of neurons pair = (a, b), a < b, of layer k,
+    as a Rewrite with new loss below loss_threshold, or None (README Step
+    40, Design §2). For each order (first, second): climb `first` on its
+    optimistic targets, then climb `second` given first's new values, then
+    `first` given second's, ... keeping a new mask only if it lowers the
+    exact loss, until a round gains nothing or after `rounds` rounds. The
+    better order wins (ties: (a, b)). Edits list only neurons whose mask
+    changed. trace: a list that gets, per order, the exact loss after the
+    optimistic proposal and after each accepted-or-not conditional climb."""
+    a, b = pair
+    full = step_in.full
+    W = step_in.base ^ step_in.y
+    lits = step_in.lits[k]
+    is_and = step_in.kinds[k] == 'and'
+    forbid = _forbid_map(len(lits))
+    arr = _literal_array(step_in, k, lits, full.bit_length())
+    C = {a: step_in.sens[k][a], b: step_in.sens[k][b]}
+    cur = {a: step_in.vals[k][a], b: step_in.vals[k][b]}
+    orig = {a: tuple(step_in.masks[k][a]), b: tuple(step_in.masks[k][b])}
+
+    def climb(q, S, Wq, mask):
+        return _rewrite_given(lits, cur[q], S, Wq, full, is_and, set(mask), forbid, arr)
+
+    best = None                                   # (loss, masks, new wrong)
+    for first, second in ((a, b), (b, a)):
+        masks, d = dict(orig), {a: 0, b: 0}
+        S, Wo = _optimistic(C[first], C[second], C_ab, W, full)
+        if S:
+            _, m, v, _ = climb(first, S, Wo, orig[first])
+            masks[first], d[first] = m, (v ^ cur[first]) & full
+        new_wrong = W ^ _pair_change(C[a], C[b], C_ab, d[a], d[b])
+        L = new_wrong.bit_count()
+        t = [L] if trace is not None else None
+        for _ in range(rounds):
+            gained = False
+            for q, o in ((second, first), (first, second)):
+                S, Wq = _conditional(C[q], C[o], C_ab, W, d[o])
+                if S:
+                    nl, m, v, nw = climb(q, S, Wq, masks[q])
+                    if nl < L:
+                        L, masks[q], d[q], new_wrong, gained = nl, m, (v ^ cur[q]) & full, nw, True
+                if t is not None:
+                    t.append(L)
+            if not gained:
+                break
+        if t is not None:
+            trace.append(t)
+        if best is None or L < best[0]:
+            best = (L, masks, new_wrong)
+    L, masks, new_wrong = best
+    if L >= loss_threshold:
+        return None
+    edits = tuple(Edit(k, q, masks[q]) for q in (a, b) if masks[q] != orig[q])
+    if not edits:
+        return None
+    return Rewrite(L, edits, new_wrong)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Baseline: the current trainer, restarted
 # ─────────────────────────────────────────────────────────────────────────────
 

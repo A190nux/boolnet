@@ -255,5 +255,172 @@ class TestUpdateContract(unittest.TestCase):
             self.assertEqual(new.get_state(), old.get_state(), (n, spec, seed))
 
 
+BIG = 10 ** 9          # a threshold every pair result beats: exercises application
+
+
+def xor_net():
+    pd = PackedData({x: x[0] ^ x[1] for x in all_inputs(2)})
+    net = Circuit(2, [('and', 2, False)], seed=0)
+    net.layers[0].W = [[1, 0], [0, 1], [0, 0], [0, 0]]       # a = x0, b = x1
+    net.out_w = [1, 1]
+    return net, pd
+
+
+def joint_of(net, rc, k, T):
+    return net.joint_sensitivities(rc.ctx, [(k, T)])[0]
+
+
+class TestPairRewrite(unittest.TestCase):
+    def check_pair(self, net, pd, k, pair, threshold=BIG, trace=None):
+        """best_pair_rewrite on one pair; if it returns, applying it gives
+        exactly the predicted wrong rows. Returns the Rewrite."""
+        rc = search.rewrite_cache(net, pd)
+        rw = search.best_pair_rewrite(rc, threshold, k, pair, joint_of(net, rc, k, pair),
+                                      trace=trace)
+        if rw is not None:
+            state = net.get_state()
+            search.apply_rewrite(net, rw)
+            self.assertEqual(search.errors_mask(net, pd), rw.new_wrong, (k, pair, rw))
+            self.assertEqual(rw.new_loss, rw.new_wrong.bit_count())
+            self.assertFalse(net.has_contradiction())
+            self.assertTrue(all(e.k == k for e in rw.edits))
+            self.assertEqual([e.j for e in rw.edits], sorted({e.j for e in rw.edits}))
+            net.set_state(state)
+        return rw
+
+    def test_xor_pair_fixes_what_singles_cannot(self):
+        net, pd = xor_net()
+        rc = search.rewrite_cache(net, pd)
+        self.assertEqual(search.errors_mask(net, pd).bit_count(), 1)
+        self.assertIsNone(search.best_update(rc, 1))
+        rw = search.best_pair_rewrite(rc, 1, 0, (0, 1), joint_of(net, rc, 0, (0, 1)))
+        self.assertIsNotNone(rw)
+        self.assertEqual(rw.new_loss, 0)
+        self.assertEqual(len(rw.edits), 2)
+        search.apply_rewrite(net, rw)
+        self.assertEqual(search.errors_mask(net, pd), 0)
+        self.assertFalse(net.has_contradiction())
+
+    def test_pair_prediction_exact_all_and(self):
+        pd = monk2()
+        applied = 0
+        for seed in range(5):
+            net = trained(17, SHARED, pd, seed)
+            for k, w in enumerate(net.layer_widths):
+                for pair in itertools.combinations(range(w), 2):
+                    applied += self.check_pair(net, pd, k, pair) is not None
+        tr, _, _ = tasks.teacher_task(64, [16, 8], 2000, 10, seed=0)
+        tpd = PackedData(tr)
+        rng = random.Random(0)
+        for seed in range(5):
+            net = trained(64, [('and', 32, False), ('and', 16, False)], tpd, seed)
+            for k, w in enumerate(net.layer_widths):
+                pairs = list(itertools.combinations(range(w), 2))
+                for pair in rng.sample(pairs, 12):
+                    applied += self.check_pair(net, tpd, k, pair) is not None
+        self.assertGreater(applied, 50)
+
+    def test_pair_prediction_exact_or_layers(self):
+        pd = monk2()
+        applied = 0
+        for seed in range(5):
+            net = trained(17, OR_SPEC, pd, seed)
+            for k, w in enumerate(net.layer_widths):
+                for pair in itertools.combinations(range(w), 2):
+                    applied += self.check_pair(net, pd, k, pair) is not None
+        self.assertGreater(applied, 10)
+
+    def test_pair_degenerate_neurons(self):
+        pd = monk2()
+        for seed in range(3):
+            net = trained(17, SHARED, pd, seed)
+            W = net.layers[0].W
+            for i in range(len(W)):               # neuron 0: two values of attribute 1
+                W[i][0] = int(i in (0, 1))        # (one-hot), so always 0: dead
+            for i in range(len(W)):               # neuron 2 gets neuron 1's mask
+                W[i][2] = W[i][1]
+            self.assertFalse(net.has_contradiction())
+            rc = search.rewrite_cache(net, pd)
+            self.assertEqual(rc.vals[0][0], 0)
+            for pair in ((0, 1), (0, 3), (1, 2)):
+                self.check_pair(net, pd, 0, pair)
+                self.check_pair(net, pd, 0, pair, threshold=search.errors_mask(net, pd).bit_count())
+
+    def test_pair_monotone_after_first_round(self):
+        pd = monk2()
+        traces = 0
+        for seed in range(3):
+            net = trained(17, SHARED, pd, seed)
+            for k, w in enumerate(net.layer_widths):
+                for pair in itertools.combinations(range(w), 2):
+                    trace = []
+                    self.check_pair(net, pd, k, pair, trace=trace)
+                    for t in trace:
+                        traces += 1
+                        self.assertTrue(all(x >= y for x, y in zip(t[1:], t[2:])), t)
+        self.assertGreater(traces, 0)
+
+    def test_separable_skip_is_exact(self):
+        """Separable live pairs are rare in trained nets, so build them: in
+        out = (a ∧ x0) ∨ (b ∧ ¬x0) the two neurons never share a say. There
+        the pair rewrite gains no more than the two single rewrites do."""
+        n = 6
+        rows = list(all_inputs(n))
+        rng = random.Random(1)
+        checked = 0
+        for case in range(80):
+            labels = {x: rng.getrandbits(1) for x in rows}
+            pd = PackedData(labels)
+            net = Circuit(n, [('and', 2, False), ('and', 2, True)], seed=case)
+            L1 = net.layers[1]
+            L1.W = [[int((i, j) in ((0, 0), (2, 0), (1, 1), (n + 4, 1))) for j in range(2)]
+                    for i in range(L1.input_width)]
+            net.out_w = [1, 1]
+            L0 = net.layers[0]
+            L0.W = [[0, 0] for _ in range(L0.input_width)]
+            for j in range(2):
+                for v in rng.sample(range(n), 2):
+                    L0.W[v + rng.choice((0, n))][j] = 1
+            self.assertFalse(net.has_contradiction())
+            rc = search.rewrite_cache(net, pd)
+            Ca, Cb = rc.sens[0]
+            Cab = joint_of(net, rc, 0, (0, 1))
+            if not (Ca and Cb):
+                continue
+            self.assertTrue(search._separable(Ca, Cb, Cab))
+            W = rc.base ^ rc.y
+            loss = W.bit_count()
+            ga = loss - search._single(rc, W, 0, 0)[0]
+            gb = loss - search._single(rc, W, 0, 1)[0]
+            rw = search.best_pair_rewrite(rc, BIG, 0, (0, 1), Cab)
+            best = loss if rw is None else rw.new_loss
+            self.assertGreaterEqual(best, loss - ga - gb)
+            checked += 1
+        self.assertGreaterEqual(checked, 50)
+
+    def test_pair_formulas(self):
+        """Δ, the conditional say and the optimistic targets, against a
+        row-by-row truth table of the pair's effect."""
+        rng = random.Random(3)
+        n = 64
+        full = (1 << n) - 1
+        for _ in range(200):
+            W, Ca, Cb, Cab, da, db = (rng.getrandbits(n) for _ in range(6))
+            C = {(0, 0): 0, (1, 0): Ca, (0, 1): Cb, (1, 1): Cab}
+            delta = search._pair_change(Ca, Cb, Cab, da, db)
+            S, Wd = search._conditional(Ca, Cb, Cab, W, db)
+            So, Wo = search._optimistic(Ca, Cb, Cab, W, full)
+            for r in range(n):
+                bit = lambda m: (m >> r) & 1
+                p = (bit(da), bit(db))
+                self.assertEqual(bit(delta), bit(C[p]))
+                self.assertEqual(bit(S), bit(C[(1, p[1])]) ^ bit(C[(0, p[1])]))
+                self.assertEqual(bit(Wd), bit(W) ^ bit(C[(0, p[1])]))
+                ok = [any(bit(W) ^ bit(C[(x, y)]) == 0 for y in (0, 1)) for x in (0, 1)]
+                self.assertEqual(bit(So), int(ok[0] != ok[1]))
+                self.assertEqual(bit(Wo), int(ok[1] and not ok[0]))
+            self.assertEqual(search._separable(Ca & ~Cb, Cb & ~Ca, (Ca ^ Cb) & (Ca | Cb)), True)
+
+
 if __name__ == '__main__':
     unittest.main()
