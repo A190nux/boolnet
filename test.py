@@ -2734,6 +2734,172 @@ def run_stall_section():
     print()
 
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 26. Multi-neuron rewrites: two neurons of a layer together (README Step 40)
+# ─────────────────────────────────────────────────────────────────────────────
+
+JOINT_GATE_TASKS = [(64, [32, 16]), (128, [32, 16]), (256, [16, 8]), (256, [32, 16])]
+JOINT_GATE_STEPS = 8000          # a step budget, so the end states reproduce
+JOINT_GATE_MIN_HITS = 8          # go: pairs improve at least this many stuck states
+JOINT_GATE_MAX_COST = 20         # ... at most this many plain steps per pair step
+
+
+def _tmin_fresh(make, fn, reps=3):
+    """Best time of fn(x) over reps, each on a fresh x = make() (untimed)."""
+    best, out = float("inf"), None
+    for _ in range(reps):
+        x = make()
+        t = time.perf_counter()
+        out = fn(x)
+        best = min(best, time.perf_counter() - t)
+    return best, out
+
+
+def _joint_measure(net, pd):
+    """One state: the plain step, a multi-start step and the pair step, each
+    timed on its own fresh StepInput."""
+    import search
+    rc = lambda: search.rewrite_cache(net, pd)
+    t_back, r0 = _tmin_fresh(lambda: None, lambda _: rc())
+    loss = (r0.base ^ r0.y).bit_count()
+    t_plain, plain = _tmin_fresh(rc, lambda c: search.best_update(c, loss))
+    t_multi, multi = _tmin_fresh(rc, lambda c: search.best_update(c, loss, multistart=True), 1)
+    p8 = {}
+    t_pair8, pair8 = _tmin_fresh(rc, lambda c: search._pair_step(c, loss, search.JointOpts(),
+                                                                   p8 if not p8 else None))
+    pu = {}
+    t_pairu, pairu = _tmin_fresh(rc, lambda c: search._pair_step(
+        c, loss, search.JointOpts(budget=10 ** 9), pu if not pu else None), 1)
+    nl = lambda rw: loss if rw is None else rw.new_loss
+    return {"errors": loss, "plain": nl(plain), "multi": nl(multi), "pair8": nl(pair8),
+            "pair": nl(pairu), "pair_edits": 0 if pairu is None else len(pairu.edits),
+            "ms_back": 1000 * t_back, "ms_plain": 1000 * (t_back + t_plain),
+            "ms_multi": 1000 * t_multi, "ms_pair8": 1000 * t_pair8, "ms_pair": 1000 * t_pairu,
+            "traced": pu.get("pairs_traced", 0), "skipped": pu.get("pairs_skipped", 0),
+            "searched": pu.get("pairs_searched", 0), "searched8": p8.get("pairs_searched", 0)}
+
+
+def _joint_state_job(job):
+    import search
+    import tasks
+    kind, n, tw, seed = job
+    if kind == "teacher":
+        tr, _, _ = tasks.teacher_task(n, tw, 4000, 10, seed=seed)
+        pd = PackedData(tr)
+        net = Circuit(n, _students([32, 16]), seed=seed)
+        search.rewrite_search(net, pd, max_steps=JOINT_GATE_STEPS, seed=seed, kick=4, patience=100)
+    else:
+        pd = PackedData(load_monks(2)[0])
+        net = Circuit(17, SEARCH_SHAPES[5][1](), seed=seed)
+        search.rewrite_search(net, pd, max_steps=30000, seed=seed, kick=4, patience=100)
+        if search.errors_mask(net, pd) == 0:
+            return job, None
+    return job, _joint_measure(net, pd)
+
+
+JOINT_TUNE = [None] + [(t, p, b) for t in ("stuck", "restart", "always")
+                       for p in (4, 8) for b in (4, 16)]
+JOINT_TUNE_TASKS = [("MONK-2 shared [8,4,4]", 60), ("teacher 128 in [32,16]", 120)]
+JOINT_TUNE_SEEDS = range(100, 104)
+
+
+def _joint_tune_job(job):
+    import search
+    import tasks
+    ti, ci, seed = job
+    cfg = JOINT_TUNE[ci]
+    if ti == 0:
+        pd = PackedData(load_monks(2)[0])
+        net = Circuit(17, SEARCH_SHAPES[5][1](), seed=seed)
+    else:
+        tr, _, _ = tasks.teacher_task(128, [32, 16], 4000, 10, seed=seed)
+        pd = PackedData(tr)
+        net = Circuit(128, _students([32, 16]), seed=seed)
+    kw = {} if cfg is None else {"joint": cfg[0], "joint_pool": cfg[1], "joint_budget": cfg[2]}
+    p = {}
+    r = search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4, patience=100,
+                              max_time=JOINT_TUNE_TASKS[ti][1], profile=p, **kw)
+    return ti, ci, seed, {"errors": search.errors_mask(net, pd).bit_count(), "steps": r["steps"],
+                          "pair_steps": p.get("pair_steps", 0), "pair_hits": p.get("pair_hits", 0),
+                          "pair_s": p.get("pair_s", 0.0)}
+
+
+def _joint_cfg_name(cfg):
+    return "plain (no pairs)" if cfg is None else f"{cfg[0]:7s} pool {cfg[1]} budget {cfg[2]:2d}"
+
+
+def run_joint_section(parts="AB"):
+    print("=" * 78)
+    print("26. MULTI-NEURON REWRITES: TWO NEURONS OF A LAYER TOGETHER")
+    print("=" * 78)
+    if "A" in parts:
+        print(f"\n  A. Gate 0: end states of {JOINT_GATE_STEPS}-step rewrite runs (teachers, student")
+        print("     [32,16], 4,000 rows, 4 seeds) and of 30k-step MONK-2 shared [8,4,4] runs that")
+        print("     did not fit (seeds 0-7). Per state: best errors after one plain step, one")
+        print("     multi-start step (every single literal) and one pair step (pool 6, all pairs;")
+        print("     'b8': budget 8). ms: plain = backward + single climbs; the others on top.")
+        jobs = [("teacher", n, tw, s) for n, tw in JOINT_GATE_TASKS for s in range(4)]
+        jobs += [("monk", 17, None, s) for s in range(8)]
+        res = _parallel_map(_joint_state_job, jobs, processes=8, label="runs")
+        print(f"    {'task':24s} {'seed':>4s} {'errors':>6s} {'plain':>6s} {'multi':>6s}"
+              f" {'pair':>6s} {'b8':>5s} {'edits':>5s} {'ms plain':>8s} {'multi':>7s} {'pair':>7s}"
+              f" {'b8':>6s} {'traced':>6s} {'skip':>4s} {'srch':>4s} {'srch8':>5s}")
+        stuck = hits = hits8 = 0
+        ratios = []
+        for (kind, n, tw, s), r in res:
+            name = f"teacher {n} in {tw}" if kind == "teacher" else "MONK-2 shared [8,4,4]"
+            if r is None:
+                print(f"    {name:24s} {s:4d}  fit — no state")
+                continue
+            print(f"    {name:24s} {s:4d} {r['errors']:6d} {r['plain']:6d} {r['multi']:6d}"
+                  f" {r['pair']:6d} {r['pair8']:5d} {r['pair_edits']:5d} {r['ms_plain']:8.1f}"
+                  f" {r['ms_multi']:7.1f} {r['ms_pair']:7.1f} {r['ms_pair8']:6.1f}"
+                  f" {r['traced']:6d} {r['skipped']:4d} {r['searched']:4d} {r['searched8']:5d}")
+            if kind == "teacher":
+                ratios.append((r["ms_plain"] + r["ms_pair8"]) / r["ms_plain"])
+                if r["plain"] == r["errors"]:
+                    stuck += 1
+                    hits += r["pair"] < r["errors"]
+                    hits8 += r["pair8"] < r["errors"]
+        cost = sum(ratios) / len(ratios)
+        print(f"    pairs improved {hits} of {stuck} states where the plain step found nothing"
+              f" ({hits8} with budget 8); pair step / plain step = {cost:.1f}×"
+              f" (mean over the teacher states; max {max(ratios):.1f}×)")
+        go = hits >= JOINT_GATE_MIN_HITS and cost <= JOINT_GATE_MAX_COST
+        print(f"    gate (≥ {JOINT_GATE_MIN_HITS} states, ≤ {JOINT_GATE_MAX_COST}×): "
+              + ("GO" if go else "NO GO"))
+    if "B" in parts:
+        print(f"\n  B. Tuning on seeds {JOINT_TUNE_SEEDS[0]}-{JOINT_TUNE_SEEDS[-1]}: best train errors at"
+              " equal wall time (16 runs in parallel)")
+        jobs = [(ti, ci, s) for ti in range(len(JOINT_TUNE_TASKS)) for ci in range(len(JOINT_TUNE))
+                for s in JOINT_TUNE_SEEDS]
+        jobs.sort(key=lambda j: -j[0])
+        res = _parallel_map(_joint_tune_job, jobs, processes=16, label="runs")
+        by = {}
+        for ti, ci, s, r in res:
+            by.setdefault((ti, ci), []).append(r)
+        head = "".join(f" {f'{nm} ({cap} s)':>36s}" for nm, cap in JOINT_TUNE_TASKS)
+        print(f"    {'variant':28s}{head} {'score':>6s}")
+        print(f"    {'':28s}" + f" {'errors':>14s} {'steps':>7s} {'pair hits':>13s}" * 2)
+        scores = {}
+        for ci, cfg in enumerate(JOINT_TUNE):
+            row, ratio = "", []
+            for ti in range(len(JOINT_TUNE_TASKS)):
+                rs = by[(ti, ci)]
+                m, se = _mean_se([r["errors"] for r in rs])
+                base = sum(r["errors"] for r in by[(ti, 0)]) / len(by[(ti, 0)])
+                ratio.append(m / base if base else 1.0)
+                hits = f"{sum(r['pair_hits'] for r in rs)}/{sum(r['pair_steps'] for r in rs)}"
+                row += f" {m:7.1f} ± {se:4.1f} {sum(r['steps'] for r in rs) / len(rs):7.0f} {hits:>13s}"
+            scores[ci] = sum(ratio) / len(ratio)
+            print(f"    {_joint_cfg_name(cfg):28s}{row} {scores[ci]:6.3f}")
+        print("     score: mean over the two tasks of (mean errors / plain's mean errors);")
+        print("     pair hits: pair updates applied / pair steps run.")
+        best = min((ci for ci in scores if ci), key=lambda ci: (scores[ci], ci))
+        print(f"    chosen: {_joint_cfg_name(JOINT_TUNE[best])} (score {scores[best]:.3f})")
+    print()
+
 if __name__ == "__main__":
     run_convergence_section()
     run_complexity_section()
