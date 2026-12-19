@@ -2774,6 +2774,7 @@ def _joint_measure(net, pd):
     nl = lambda rw: loss if rw is None else rw.new_loss
     return {"errors": loss, "plain": nl(plain), "multi": nl(multi), "pair8": nl(pair8),
             "pair": nl(pairu), "pair_edits": 0 if pairu is None else len(pairu.edits),
+            "pair8_edits": 0 if pair8 is None else len(pair8.edits),
             "ms_back": 1000 * t_back, "ms_plain": 1000 * (t_back + t_plain),
             "ms_multi": 1000 * t_multi, "ms_pair8": 1000 * t_pair8, "ms_pair": 1000 * t_pairu,
             "traced": pu.get("pairs_traced", 0), "skipped": pu.get("pairs_skipped", 0),
@@ -2802,6 +2803,48 @@ JOINT_TUNE = [None] + [(t, p, b) for t in ("stuck", "restart", "always")
                        for p in (4, 8) for b in (4, 16)]
 JOINT_TUNE_TASKS = [("MONK-2 shared [8,4,4]", 60), ("teacher 128 in [32,16]", 120)]
 JOINT_TUNE_SEEDS = range(100, 104)
+
+
+def _joint_gate_summary(res):
+    """Gate 0's counts over the teacher states where the plain step finds
+    nothing: `hits` = improved by a pair rewrite that changes two neurons
+    (a one-edit result is a single mask the plain climb missed, counted in
+    `hits_any` only); `hits8`, `hits8_any` the same at budget 8; `cost` =
+    mean (plain + pair step at budget 8) / plain step over all teacher
+    states, `cost_max` its max; `go` per the plan's thresholds."""
+    g = {"stuck": 0, "hits": 0, "hits_any": 0, "hits8": 0, "hits8_any": 0}
+    ratios = []
+    for (kind, *_), r in res:
+        if kind != "teacher" or r is None:
+            continue
+        ratios.append((r["ms_plain"] + r["ms_pair8"]) / r["ms_plain"])
+        if r["plain"] < r["errors"]:
+            continue
+        g["stuck"] += 1
+        better, better8 = r["pair"] < r["errors"], r["pair8"] < r["errors"]
+        g["hits_any"] += better
+        g["hits"] += better and r["pair_edits"] >= 2
+        g["hits8_any"] += better8
+        g["hits8"] += better8 and r["pair8_edits"] >= 2
+    g["cost"] = sum(ratios) / len(ratios) if ratios else 0.0
+    g["cost_max"] = max(ratios, default=0.0)
+    g["go"] = g["hits"] >= JOINT_GATE_MIN_HITS and g["cost"] <= JOINT_GATE_MAX_COST
+    return g
+
+
+def _joint_tune_scores(by, n_tasks, n_cfg):
+    """{config: mean over tasks of (mean errors / plain's mean errors)}; on a
+    task where plain fits every seed, a config scores 1 if it does too and
+    infinity otherwise."""
+    scores = {}
+    for ci in range(n_cfg):
+        ratio = []
+        for ti in range(n_tasks):
+            m = sum(r["errors"] for r in by[(ti, ci)]) / len(by[(ti, ci)])
+            base = sum(r["errors"] for r in by[(ti, 0)]) / len(by[(ti, 0)])
+            ratio.append(m / base if base else (1.0 if m == 0 else float("inf")))
+        scores[ci] = sum(ratio) / len(ratio)
+    return scores
 
 
 def _joint_tune_job(job):
@@ -2845,8 +2888,6 @@ def run_joint_section(parts="AB"):
         print(f"    {'task':24s} {'seed':>4s} {'errors':>6s} {'plain':>6s} {'multi':>6s}"
               f" {'pair':>6s} {'b8':>5s} {'edits':>5s} {'ms plain':>8s} {'multi':>7s} {'pair':>7s}"
               f" {'b8':>6s} {'traced':>6s} {'skip':>4s} {'srch':>4s} {'srch8':>5s}")
-        stuck = hits = hits8 = 0
-        ratios = []
         for (kind, n, tw, s), r in res:
             name = f"teacher {n} in {tw}" if kind == "teacher" else "MONK-2 shared [8,4,4]"
             if r is None:
@@ -2856,19 +2897,15 @@ def run_joint_section(parts="AB"):
                   f" {r['pair']:6d} {r['pair8']:5d} {r['pair_edits']:5d} {r['ms_plain']:8.1f}"
                   f" {r['ms_multi']:7.1f} {r['ms_pair']:7.1f} {r['ms_pair8']:6.1f}"
                   f" {r['traced']:6d} {r['skipped']:4d} {r['searched']:4d} {r['searched8']:5d}")
-            if kind == "teacher":
-                ratios.append((r["ms_plain"] + r["ms_pair8"]) / r["ms_plain"])
-                if r["plain"] == r["errors"]:
-                    stuck += 1
-                    hits += r["pair"] < r["errors"]
-                    hits8 += r["pair8"] < r["errors"]
-        cost = sum(ratios) / len(ratios)
-        print(f"    pairs improved {hits} of {stuck} states where the plain step found nothing"
-              f" ({hits8} with budget 8); pair step / plain step = {cost:.1f}×"
-              f" (mean over the teacher states; max {max(ratios):.1f}×)")
-        go = hits >= JOINT_GATE_MIN_HITS and cost <= JOINT_GATE_MAX_COST
+        g = _joint_gate_summary(res)
+        print(f"    pairs improved {g['hits']} of {g['stuck']} states where the plain step found"
+              f" nothing ({g['hits8']} with budget 8); pair step / plain step = {g['cost']:.1f}×"
+              f" (mean over the teacher states; max {g['cost_max']:.1f}×)")
+        print(f"     counting two-neuron rewrites only; with one-edit results (a single mask the")
+        print(f"     plain climb missed, found via the pair search): {g['hits_any']}"
+              f" ({g['hits8_any']} with budget 8). Times: Python path (no NumPy), 8 runs in parallel.")
         print(f"    gate (≥ {JOINT_GATE_MIN_HITS} states, ≤ {JOINT_GATE_MAX_COST}×): "
-              + ("GO" if go else "NO GO"))
+              + ("GO" if g["go"] else "NO GO"))
     if "B" in parts:
         print(f"\n  B. Tuning on seeds {JOINT_TUNE_SEEDS[0]}-{JOINT_TUNE_SEEDS[-1]}: best train errors at"
               " equal wall time (16 runs in parallel)")
@@ -2882,17 +2919,14 @@ def run_joint_section(parts="AB"):
         head = "".join(f" {f'{nm} ({cap} s)':>36s}" for nm, cap in JOINT_TUNE_TASKS)
         print(f"    {'variant':28s}{head} {'score':>6s}")
         print(f"    {'':28s}" + f" {'errors':>14s} {'steps':>7s} {'pair hits':>13s}" * 2)
-        scores = {}
+        scores = _joint_tune_scores(by, len(JOINT_TUNE_TASKS), len(JOINT_TUNE))
         for ci, cfg in enumerate(JOINT_TUNE):
-            row, ratio = "", []
+            row = ""
             for ti in range(len(JOINT_TUNE_TASKS)):
                 rs = by[(ti, ci)]
                 m, se = _mean_se([r["errors"] for r in rs])
-                base = sum(r["errors"] for r in by[(ti, 0)]) / len(by[(ti, 0)])
-                ratio.append(m / base if base else 1.0)
                 hits = f"{sum(r['pair_hits'] for r in rs)}/{sum(r['pair_steps'] for r in rs)}"
                 row += f" {m:7.1f} ± {se:4.1f} {sum(r['steps'] for r in rs) / len(rs):7.0f} {hits:>13s}"
-            scores[ci] = sum(ratio) / len(ratio)
             print(f"    {_joint_cfg_name(cfg):28s}{row} {scores[ci]:6.3f}")
         print("     score: mean over the two tasks of (mean errors / plain's mean errors);")
         print("     pair hits: pair updates applied / pair steps run.")

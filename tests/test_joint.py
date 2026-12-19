@@ -632,5 +632,54 @@ class TestJointSearch(unittest.TestCase):
         self.assertLess(elapsed, 0.5 + 2 * one + 0.05)
 
 
+_HARNESS = None
+
+
+def harness():
+    """test.py, loaded by path (the name `test` is the standard library's)."""
+    global _HARNESS
+    if _HARNESS is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("boolnet_harness",
+                                                      os.path.join(HERE, "test.py"))
+        _HARNESS = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_HARNESS)
+    return _HARNESS
+
+
+def gate_row(errors, plain, pair, pair_edits, pair8=None, pair8_edits=0, ms_plain=10.0, ms_pair8=20.0):
+    return {"errors": errors, "plain": plain, "pair": pair, "pair_edits": pair_edits,
+            "pair8": pair if pair8 is None else pair8,
+            "pair8_edits": pair_edits if pair8 is None else pair8_edits,
+            "ms_plain": ms_plain, "ms_pair8": ms_pair8}
+
+
+class TestJointHarness(unittest.TestCase):
+    def test_gate_counts_only_two_neuron_improvements(self):
+        res = [(("teacher", 64, [32, 16], 0), gate_row(100, 100, 98, 1)),     # one-neuron result
+               (("teacher", 64, [32, 16], 1), gate_row(100, 100, 97, 2)),     # a real pair
+               (("teacher", 64, [32, 16], 2), gate_row(100, 100, 100, 0)),
+               (("teacher", 64, [32, 16], 3), gate_row(100, 90, 80, 2)),      # plain improves: not stuck
+               (("monk", 17, None, 0), gate_row(5, 5, 3, 2)),                 # MONK: not in the gate
+               (("monk", 17, None, 1), None)]
+        g = harness()._joint_gate_summary(res)
+        self.assertEqual(g["stuck"], 3)
+        self.assertEqual(g["hits"], 1)
+        self.assertEqual(g["hits_any"], 2)
+        self.assertEqual(g["hits8"], 1)
+        self.assertAlmostEqual(g["cost"], 3.0)
+        self.assertFalse(g["go"])
+
+    def test_tune_score_penalizes_errors_when_plain_fits(self):
+        h = harness()
+        r = lambda e: {"errors": e}
+        by = {(0, 0): [r(0)] * 4, (0, 1): [r(0), r(2), r(0), r(0)], (0, 2): [r(0)] * 4,
+              (1, 0): [r(10)] * 4, (1, 1): [r(10)] * 4, (1, 2): [r(12)] * 4}
+        scores = h._joint_tune_scores(by, n_tasks=2, n_cfg=3)
+        self.assertEqual(scores[0], 1.0)
+        self.assertEqual(scores[1], float('inf'))
+        self.assertAlmostEqual(scores[2], (1.0 + 1.2) / 2)
+
+
 if __name__ == '__main__':
     unittest.main()
