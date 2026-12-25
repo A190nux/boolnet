@@ -1692,8 +1692,70 @@ The defaults stay as they were: `multistart` is off, and the init density is unc
 
 **Diagnosis.** Rewrites don't get stuck past 128 inputs. They make steady progress, in steps that get smaller as the function grows and slower as the inputs grow. The final states show no blind spot and no plateau; what remains is many small coordinated corrections. That leaves three levers:
 1. **Faster steps.** More steps keep paying: between 240 s and 480 s the 256‑input large teacher still gained 3 points. Step 38 found little left to gain in Python.
-2. **Bigger moves.** Rewriting two or more neurons together, since no single change fixes much (Future Plans, item 5).
+2. **Bigger moves.** Rewriting two or more neurons together, since no single change fixes much (Future Plans, item 5). *(Step 40 tried this for two neurons of one layer: it found almost nothing.)*
 3. **More rows,** for test accuracy on large functions. That makes sampling rows (item 6) more useful.
+
+---
+
+### Step 40 — Rewriting two neurons together: the pair search doesn't pay
+
+Step 39 ended with "many small coordinated corrections" left to make, and suggested bigger moves. This step builds the smallest one, rewriting two neurons of the same layer in one step, and checks on stuck networks whether it finds anything before spending hours on training runs. It mostly doesn't, so the training benchmarks were not run. Section 26 of `test.py` holds the check (`python -c "import test; test.run_joint_section('A')"`, about 10 minutes); it is not part of the default `test.py` run. Everything stays Boolean, and no solver is involved.
+
+**Why a pair can help at all.** Take XOR with two AND neurons, `a = x0` and `b = x1`, and an OR output. One row is wrong, and no rewrite of one neuron fixes it. Rewriting both, to `a = x0∧¬x1` and `b = ¬x0∧x1`, does. A test checks that the pair search finds this and the single search doesn't.
+
+**Method.** Neurons of one layer don't read each other, so three row masks from the exact backward pass describe a pair completely: `C_a` and `C_b` (rows where flipping one neuron changes the output) and `C_ab` (flipping both). If the new masks change a's value on rows `da` and b's on rows `db`, then
+
+```
+output change   Δ = (da ∧ ¬db ∧ C_a) ∨ (¬da ∧ db ∧ C_b) ∨ (da ∧ db ∧ C_ab)
+new errors        = popcount(wrong XOR Δ)          exact, no re-simulation
+```
+
+- **Choosing the masks.** The first neuron climbs toward the values it should take if the other could do whatever is best on each row. The second then climbs given the first's new values, the first given the second's, and so on until neither gains. Both orders are tried. Each climb is the same greedy one that single rewrites use.
+- **Choosing the pairs.** Trying every pair is expensive, so each layer offers a *pool*: the 6 neurons whose own flips cover the most wrong rows. Pairs are tried in order of the fewest errors they could possibly leave, up to a *budget* of 8 per step.
+
+**The check.** 16 end states of 8,000‑step rewrite runs: the four teacher tasks of Step 39 B, 4 seeds each, student [32,16], 4,000 rows. The plain step finds no improvement in any of them. The rule, fixed beforehand, was to go on only if pairs improve at least 8 of the 16 and a plain step plus a pair step costs at most 20 plain steps.
+
+Errors after one step of each kind, from the same state (`*` = the best pair result changed both neurons; the other pair improvements changed only one):
+
+```
+inputs  teacher   seed   errors    pairs,    pairs, all        multi-start
+                         (plain)   pool 6    sensitive neurons single rewrites
+  64    [32,16]     0      125       125        123               124
+                    1      234       234        229               200
+                    2       74        74         74                74
+                    3      190       190        190               173
+ 128    [32,16]     0      280       280        280               266
+                    1      359       359        359               357
+                    2      562       562        559               544
+                    3      439       439        438               436
+ 256    [16,8]      0      432       432        432               401
+                    1      362       362        362               331
+                    2      261       261        261               228
+                    3      469       467        467               467
+ 256    [32,16]     0      505       505        505               489
+                    1      676       676        673               662
+                    2      215       215        211 *             205
+                    3      587       587        585               582
+
+states improved                       1          8                15
+  by changing both neurons            0          1                 —
+extra cost, in plain steps:  mean   8.3         90               280
+                            range   4–19      36–133            67–471
+```
+
+Pool 6 here has no budget limit. With the budget of 8 it finds the same single improvement for 3.0 extra plain steps, so a plain step plus a pair step costs 4.0 plain steps on average and 10.2 at most. Times are for the Python path without NumPy, with 8 runs in parallel.
+
+- **The affordable version finds no two‑neuron improvement.** It passes on cost and fails on results: 0 of 16 against the 8 needed. Its one improvement (469 → 467) is a mask for a single neuron that the plain climb had missed.
+- **The small pool is part of the reason, but not most of it.** It covers only 6–34% of the pairs. With every sensitive neuron in the pool (every neuron whose flip changes the output on some row), 8 of 16 states improve, by 1–5 errors. In 7 of those 8 the best result again changes only one neuron. Even if those counted toward the 8 needed, the cost is far over the limit.
+- **Single rewrites had more left in them than pairs did.** Multi‑start climbs (Step 39) improve 15 of the 16 states, by 1–34 errors, changing one neuron each time. They match or beat the full pair search everywhere except one state (124 against 123). So 15 of these states are stuck only for the plain climb, not for single‑neuron rewrites.
+- **MONK‑2 gives nothing either way.** On shared [8,4,4], 3 of 8 runs of 30,000 steps fit. In the other 5, left with 1–5 errors, neither pairs (either pool) nor multi‑start improve anything.
+
+**What this doesn't show.**
+- Not that useful pairs don't exist. The pair search uses the plain greedy climb, which the multi‑start column shows missing better masks, so it can miss good pairs too.
+- Nothing about pairs where one neuron reads the other, for example a first‑layer term and the second‑layer neuron that uses it. Those need a different algorithm and are untested. Larger groups are untested too.
+- Nothing about whole training runs with pairs switched on. The check looks at single steps from end states, and the tuning grid and accuracy benchmarks planned after it were not run.
+
+**Conclusion.** Same‑layer pair rewrites stay in the code as an option of `rewrite_search` (`joint='stuck'`, `'restart'` or `'always'`), off by default. With it off, runs are the same as before (a test compares them with commit `048c20e`, from before this step). Of Step 39's "coordinated corrections", this search finds almost none within a layer. The clearer weakness is the greedy climb within one neuron. Multi‑start gets around it, but at a few hundred plain steps per use, and Step 39 found no reliable gain from it in training. A better climb at a cost close to the plain one is the more promising next step.
 
 ---
 
@@ -1729,14 +1791,15 @@ Three more scaling dimensions worth separating out:
 | `bool_net.py` | Full multi‑layer Boolean neural network with backpropagation |
 | `tests/test_bool_net.py` | Fast regression tests (~6s): backward exactness vs brute force, convergence, reproducibility, regularization. Run `python3 -m unittest discover -s tests -v` |
 | `test.py` | Slower experiment harness that produces the README's numbers (section 5 uses all CPU cores) |
-| `circuits.py` | Generalized networks (Steps 30–32): masked OR layers, raw-input skips, reads of earlier layers, stage chains with neck skips or wide necks; exact stem-analysis backward for AND/OR gates on any layered DAG, settling traces on sets at cut layers; per-neuron sparse literal lists kept up to date on every weight write (Step 37) |
+| `circuits.py` | Generalized networks (Steps 30–32): masked OR layers, raw-input skips, reads of earlier layers, stage chains with neck skips or wide necks; exact stem-analysis backward for AND/OR gates on any layered DAG, settling traces on sets at cut layers; per-neuron sparse literal lists kept up to date on every weight write (Step 37); exact sensitivity to flipping several neurons of a layer together (Step 40) |
 | `tests/test_circuits.py` | Circuit backward vs brute force (incl. neck skips and wide necks), all-AND Circuit = BooleanNetwork, the De Morgan OR/AND equivalence, stage-chain trace bounds, post-dominators and cut validation |
 | `monk2_handbuilt.py` | Step 33: a hand-built 2-stage wide-neck chain that computes MONK-2 exactly, and a helper to perturb it |
 | `tests/test_monk2_handbuilt.py` | The MONK-2 rule, the hand-built net's exactness, contradiction-freedom and exact backward |
 | `sat_repr.py` | Step 34: SAT encoding of "can this shape compute this function exactly?", with an exact 6-bit reduction for MONK-2 and per-solve time limits (needs python-sat, installed in `.venv`) |
 | `tests/test_sat_repr.py` | SAT encoder vs exhaustive search, symmetry breaking and counterexample refinement change no verdict, MONK-2 flat-DNF control (skipped without python-sat) |
-| `search.py` | Steps 35–36: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation); `brute_sensitivities` for checking the backward pass; bound-pruned rewrite steps and optional NumPy literal scoring (Step 37); lazy kicks and row-restricted / batched climbs as options (Step 38); multi-start climbs and a progress trace as options (Step 39) |
+| `search.py` | Steps 35–36: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation); `brute_sensitivities` for checking the backward pass; bound-pruned rewrite steps and optional NumPy literal scoring (Step 37); lazy kicks and row-restricted / batched climbs as options (Step 38); multi-start climbs and a progress trace as options (Step 39); rewrites of two same-layer neurons together as an option (Step 40) |
 | `tests/test_search.py` | Exactness of flip deltas and rewrite predictions, Boolean and contradiction-free results, reproducibility, diagnosis side-effect free; multi-start rewrites exact and never worse, progress trace (Step 39) |
+| `tests/test_joint.py` | Step 40: joint flip sensitivities vs brute force, exact pair-rewrite predictions, the XOR case, pair pruning changes no result, runs with pairs off identical to commit `048c20e` |
 | `tasks.py` | Step 36: larger synthetic tasks — multiplexers (6–37 inputs) and random teacher networks — and sparse random AND/OR nets for timing the backward pass |
 | `tests/test_speed.py` | Steps 37–38: sparse weight lists follow every kind of write (flips, rows, slices, reassignment, `set_state`, pickling); forward and reader lists equal the dense scans; the bound-pruned rewrite step equals the exhaustive one; NumPy and Python mask scoring give the same runs; lazy kicks flip n distinct safe weights from the same distribution as the shuffle; row-restricted and batched climbs give the same runs |
 | `tests/test_tasks.py` | Multiplexer labels and splits, teacher labels and balance, sparse-net fan-in, `neuron_sensitivities` vs brute force, time caps keep the best state |
@@ -1872,7 +1935,7 @@ Extend the final layer from a single OR gate to a vector of OR gates — one per
 
 ### 5. Simultaneous weight updates (batch flips) 🔶 Partly done (Step 35)
 
-*Partly done:* a neuron mask rewrite (Step 35) changes any number of one neuron's weights at once, scored by their exact combined effect, which is the caution below. Changing several neurons in one step is still open, and Step 39 makes it more important: on larger functions no single‑neuron change fixes much. Original note: Aggregate over several error rows and flip more than one beneficial weight per step. One caution carried over directly from Step 10: if several weights are flipped together, they need to be scored by their *combined* effect on true loss, not by summing individual single‑flip scores — two individually‑good flips aren't guaranteed to still be good together, for exactly the reason Step 10 exists.
+*Partly done:* a neuron mask rewrite (Step 35) changes any number of one neuron's weights at once, scored by their exact combined effect, which is the caution below. Step 40 tried changing two neurons of one layer in one step, scored the same way. On 16 stuck states it found no two‑neuron improvement at an affordable cost, and one when it tried every pair, so it is off by default. Still open: pairs where one neuron reads the other, and larger groups. Original note: Aggregate over several error rows and flip more than one beneficial weight per step. One caution carried over directly from Step 10: if several weights are flipped together, they need to be scored by their *combined* effect on true loss, not by summing individual single‑flip scores — two individually‑good flips aren't guaranteed to still be good together, for exactly the reason Step 10 exists.
 
 ### 6. Stochastic minibatch training
 

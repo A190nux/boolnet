@@ -2771,12 +2771,18 @@ def _joint_measure(net, pd):
     pu = {}
     t_pairu, pairu = _tmin_fresh(rc, lambda c: search._pair_step(
         c, loss, search.JointOpts(budget=10 ** 9), pu if not pu else None), 1)
+    pa = {}                          # every sensitive neuron, every pair
+    t_paira, paira = _tmin_fresh(rc, lambda c: search._pair_step(
+        c, loss, search.JointOpts(pool=10 ** 9, budget=10 ** 9), pa), 1)
     nl = lambda rw: loss if rw is None else rw.new_loss
     return {"errors": loss, "plain": nl(plain), "multi": nl(multi), "pair8": nl(pair8),
             "pair": nl(pairu), "pair_edits": 0 if pairu is None else len(pairu.edits),
             "pair8_edits": 0 if pair8 is None else len(pair8.edits),
             "ms_back": 1000 * t_back, "ms_plain": 1000 * (t_back + t_plain),
             "ms_multi": 1000 * t_multi, "ms_pair8": 1000 * t_pair8, "ms_pair": 1000 * t_pairu,
+            "pair_all": nl(paira), "pair_all_edits": 0 if paira is None else len(paira.edits),
+            "ms_pair_all": 1000 * t_paira, "traced_all": pa.get("pairs_traced", 0),
+            "searched_all": pa.get("pairs_searched", 0),
             "traced": pu.get("pairs_traced", 0), "skipped": pu.get("pairs_skipped", 0),
             "searched": pu.get("pairs_searched", 0), "searched8": p8.get("pairs_searched", 0)}
 
@@ -2885,6 +2891,8 @@ def run_joint_section(parts="AB"):
         jobs = [("teacher", n, tw, s) for n, tw in JOINT_GATE_TASKS for s in range(4)]
         jobs += [("monk", 17, None, s) for s in range(8)]
         res = _parallel_map(_joint_state_job, jobs, processes=8, label="runs")
+        stuck = [r for (kind, *_), r in res
+                 if kind == "teacher" and r is not None and r["plain"] >= r["errors"]]
         print(f"    {'task':24s} {'seed':>4s} {'errors':>6s} {'plain':>6s} {'multi':>6s}"
               f" {'pair':>6s} {'b8':>5s} {'edits':>5s} {'ms plain':>8s} {'multi':>7s} {'pair':>7s}"
               f" {'b8':>6s} {'traced':>6s} {'skip':>4s} {'srch':>4s} {'srch8':>5s}")
@@ -2904,6 +2912,20 @@ def run_joint_section(parts="AB"):
         print(f"     counting two-neuron rewrites only; with one-edit results (a single mask the")
         print(f"     plain climb missed, found via the pair search): {g['hits_any']}"
               f" ({g['hits8_any']} with budget 8). Times: Python path (no NumPy), 8 runs in parallel.")
+        print("    every sensitive neuron in the pool, all pairs ('edits': neurons changed):")
+        print(f"    {'task':24s} {'seed':>4s} {'errors':>6s} {'pair':>6s} {'edits':>5s}"
+              f" {'traced':>6s} {'srch':>5s} {'ms':>8s}")
+        for (kind, n, tw, s), r in res:
+            if r is not None:
+                name = f"teacher {n} in {tw}" if kind == "teacher" else "MONK-2 shared [8,4,4]"
+                print(f"    {name:24s} {s:4d} {r['errors']:6d} {r['pair_all']:6d}"
+                      f" {r['pair_all_edits']:5d} {r['traced_all']:6d} {r['searched_all']:5d}"
+                      f" {r['ms_pair_all']:8.1f}")
+        print(f"    full pool: the best pair result improves and changes two neurons in"
+              f" {sum(r['pair_all'] < r['errors'] and r['pair_all_edits'] >= 2 for r in stuck)}"
+              f" of {len(stuck)} teacher states, one neuron in"
+              f" {sum(r['pair_all'] < r['errors'] and r['pair_all_edits'] == 1 for r in stuck)};"
+              f" multi-start singles in {sum(r['multi'] < r['errors'] for r in stuck)}")
         print(f"    gate (≥ {JOINT_GATE_MIN_HITS} states, ≤ {JOINT_GATE_MAX_COST}×): "
               + ("GO" if g["go"] else "NO GO"))
     if "B" in parts:
