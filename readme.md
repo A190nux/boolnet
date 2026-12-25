@@ -1821,7 +1821,129 @@ The plain step finds nothing in any of the 16. Costs are on node00 with NumPy sc
 - Nothing about drop and re‑climb in training. It was only measured on single steps.
 - The fresh states come from the same four tasks as Step 40, with one student shape and one row count.
 
-**Conclusion.** Swaps stay in the code as an option of `rewrite_search` (`swaps='stuck'` or `'always'`), off by default. With it off, runs are the same as before (a test compares them with commit `88ebc4a`, from before this step). Finding the masks the greedy climb misses takes more than one exchange, and the searches that go further cost about 3 plain steps or more on average. The cheap fix to the climb that Step 40 hoped for isn't this one. Step 40's open list is unchanged: rewriting two neurons together when one reads the other, and larger groups.
+**Conclusion.** Swaps stay in the code as an option of `rewrite_search` (`swaps='stuck'` or `'always'`), off by default. With it off, runs are the same as before (a test compares them with commit `88ebc4a`, from before this step). Finding the masks the greedy climb misses takes more than one exchange, and the searches that go further cost about 3 plain steps or more on average. The cheap fix to the climb that Step 40 hoped for isn't this one. Step 40's open list is unchanged: rewriting two neurons together when one reads the other, and larger groups. *(Step 42 tries the first.)*
+
+---
+
+### Step 42 — Linked pairs: they win where a rule list already does, not on the two‑layer task
+
+Step 40 left one kind of pair open: two neurons where one reads the other. This step builds it, with a new mask climb that it depends on, and asks two questions. Do linked pairs train better on the teacher tasks? And do they still help on a task that a plain rule list can't solve? The first answer is yes, by a lot: +6.2 ± 0.9 points of test accuracy, with 31 of 32 runs reaching 0 training errors against 3 of 32. The second is not shown: +0.9 ± 0.8 points, short of the 2 standard errors asked for. The second question is the one about the network, because **a rule list with no network solves the first set of tasks in about 0.1 seconds**. Section 28 of `test.py` holds both parts (`python3 -c "import test; test.run_linked_section('AF')"`, about 7 minutes, and `'B'`, about 48 minutes); it is not part of the default `test.py` run.
+
+**Why two neurons have to change together.** To add a missing term to a 2‑layer network, a first‑layer neuron `a` has to compute it, a second‑layer neuron `b` has to read `a`, and the output has to select `b`. Any one of these changes alone does nothing, so the search never makes the first move. The parts are often lying idle: an *idle* neuron is one that nothing with a path to the output reads.
+
+**Method.** When the plain step finds nothing, an idle `a` gets a new mask together with one of three changes above it:
+
+1. **New term:** a second‑layer neuron `b` whose removal changes no output row reads only `a`, and the output selects `b`.
+2. **Blocker:** `b` becomes `b ∧ ¬a`.
+3. **Replacement:** `b` drops one input and reads `a` (or `¬a`) instead. Other readers of the old input keep it.
+
+`a`'s targets come from masks the exact backward pass already gives. With `y` the labels, `s` the rows where flipping `b` flips the output, and `v` the AND of the inputs `b` keeps:
+
+```
+                     a should be 1 on     a should be 0 on
+new term             rows wrongly 0       rows rightly 0
+blocker              s ∧ b ∧ ¬y           s ∧ b ∧ y
+replacement, a       s ∧ v ∧ y            s ∧ v ∧ ¬y         reading ¬a: the two swap
+```
+
+- **Exact, no re‑simulation.** `a` was idle, so only `b` changes, and the new error count is a popcount over these rows. The forward pass confirms it on every rewrite, row by row.
+- **Deeper networks.** Blockers and replacements work between any two neighbouring layers, and a new term passes up through one idle neuron per layer. There `y` in the table has to be replaced by the value `b` should take, `b XOR wrong`: a deeper `b` may be read through a complement, and then the label is the wrong target. In the last layer the two are the same. This is tested on 3 layers, but all the measurements below use 2.
+- **AND layers only.** OR layers, raw‑input skips and reads of earlier layers are refused with an error.
+
+**What `w` is, and what depends on it.** In a stuck network few rows are wrongly 0 and many are rightly 0. The plain climb counts every row equally, so its first literals suit the large group and lose the small one. The *weighted climb* counts each row to be won `w` times, with `w` the whole‑number ratio between the two groups. It climbs on `w·|P ∧ a| − |N ∧ a|` (`P`: rows where `a` should be 1, `N`: where it should be 0), halves `w`, climbs on from there, and repeats down to `w = 1`, where the score is the true change in errors.
+
+- `w` is an integer that ranks candidate masks while the search runs. No network holds it or reads it, and rewrites are accepted only on true error counts. Whether that fits the project's Boolean rule is left open here.
+- It lives in one function, `_weighted_climb` in `search.py`. Three things use it: linked pairs, the weighted climb for single neurons (`weighted='stuck'`), and the rule list in `baselines.py`. Each has a switch, `use_w=False`, that leaves only the `w = 1` stage. (The rule list also tightens each rule by counting a wrong 1 as 2, 4 and then 8 right ones. That is a scoring weight too, and the switch doesn't remove it.) The plain trainer doesn't touch it.
+- **Without it,** linked pairs still improve 11 of the 16 fresh stuck networks below, but remove 401 errors instead of 1,190. Linked pairs without `w` were measured on single steps only, not in training.
+
+**Part A: stuck networks.** End states of 8,000‑step runs, as in Steps 40 and 41. Step 40's 16 states (seeds 0–3) only check the build, since a trial had already used them: linked pairs improve 15 and remove 1,467 of 5,770 errors, exactly the trial's numbers. The question is decided on seeds 8–11, never measured before. The rule, fixed beforehand, was to go on to training only if linked pairs improve at least 12 of 16 and a whole stuck step costs at most 5 plain steps on average. Errors after one stuck step of each kind, from the same state:
+
+```
+inputs  teacher   seed   errors    linked   linked    weighted    drop and   multi-start  idle neurons
+                         (plain)   pairs    without w climb alone re-climb   all          layer 1, 2
+  64    [32,16]     8      213       213       213       211        207         200          0,  8
+                    9      159       112       159       154        159         159          2,  9
+                   10      332       332       332       318        317         312          0,  7
+                   11       43        29        39        33         43          42          2,  5
+ 128    [32,16]     8      495       406       421       495        495         495          1, 11
+                    9      325       242       311       314        317         312          2,  7
+                   10      570       570       570       561        566         561          0,  9
+                   11      237       147       229       211        230         211          3,  7
+ 256    [16,8]      8      324       159       323       290        305         290         17, 13
+                    9      150        44       150       110        140         110         14, 11
+                   10      468       293       293       410        468         410         19, 12
+                   11      433       264       413       403        428         403         24, 13
+ 256    [32,16]     8      552       481       542       541        548         540          9, 11
+                    9      471       398       463       465        470         466          3, 10
+                   10      659       610       631       654        657         655          8, 11
+                   11      148        89        89       147        148         148          5,  5
+
+states improved              13        11        15         11          13
+errors removed (of 5,579)  1190       401       262         81         265
+whole stuck step,   mean   1.64      1.81      1.95       4.33         243
+in plain steps:     max    2.45      2.33      2.23       7.32         438
+```
+
+A whole stuck step is the backward pass, the plain step that finds nothing, and then the search named. Costs are on node00 with NumPy scoring, 8 runs in parallel, each on a core of its own.
+
+- **Part A passes:** 13 of 16 against 12 needed, at 1.64 plain steps against 5 allowed.
+- **All three misses have no idle first‑layer neuron,** so there was nothing to link.
+- **The weighted climb alone matches full multi‑start at a small fraction of the cost:** 262 errors removed against 265, for 1.95 plain steps against 243.
+- 12 of the 13 improvements are new terms, and one is a replacement.
+
+**Part B: training at equal time.** 240 seconds a run, stopping early at 0 training errors, 8 runs at a time, all three versions of a seed on the same core. Student [32,16], 4,000 training rows, 5,000 test rows, kick 4, patience 100. *Weighted* and *linked* are tried only on steps where the plain step finds nothing. The rule, fixed beforehand: linked pairs win if test accuracy beats plain by at least 2 standard errors, paired by seed (in B1 averaged over the four tasks, with no task worse by more than 2 of its own). The link gets credit only if it beats the weighted climb alone in the same way.
+
+*B1, rule‑shaped tasks:* Step 41's three training tasks, and a new teacher whose second layer reads each input or its complement at random. Seeds 200–207. *B2, the two‑layer task:* 64 inputs, an OR of 4 neurons, each the AND of 6 complemented first‑layer neurons with 2 random literals each. As a flat list that is about 256 rules. Seeds 200–215.
+
+```
+                                                       training       test
+task                       version    0 errors   errors       %            %          seconds
+teacher 128 in [32,16]     plain       0 of 8    170.5     95.7     92.67 ± 1.52       240
+                           weighted    4 of 8     12.8     99.7     97.89 ± 0.52       179
+                           linked      8 of 8      0      100.0     99.44 ± 0.18         4
+                           rule list                      100.0    100.00 ± 0.00      <0.1
+teacher 256 in [16,8]      plain       3 of 8     58.6     98.5     98.28 ± 0.57       196
+                           weighted    8 of 8      0      100.0     99.24 ± 0.34        85
+                           linked      8 of 8      0      100.0     99.85 ± 0.14       0.1
+                           rule list                      100.0    100.00 ± 0.00      <0.1
+teacher 256 in [32,16]     plain       0 of 8    324.8     91.9     86.76 ± 3.00       240
+                           weighted    2 of 8    211.2     94.7     89.56 ± 3.76       187
+                           linked      7 of 8      0.2    100.0     99.33 ± 0.43        49
+                           rule list                      100.0    100.00 ± 0.00       0.1
+complement 128 in [32,16]  plain       0 of 8    116.6     97.1     95.53 ± 0.56       240
+                           weighted    7 of 8      1.6    100.0     99.32 ± 0.20        90
+                           linked      8 of 8      0      100.0     99.41 ± 0.12         1
+                           rule list                       99.6     99.08 ± 0.22      <0.1
+two-layer 64 in [24,4]     plain       8 of 16   100.0     97.5     96.12 ± 1.36       160
+                           weighted   12 of 16    17.8     99.6     98.54 ± 0.58        97
+                           linked      7 of 16    62.1     98.4     97.05 ± 0.85       156
+                           rule list                       99.9     79.75 ± 0.80       0.2
+
+change in test accuracy, points, paired by seed        linked − plain    linked − weighted
+B1  teacher 128 in [32,16]                              +6.77 ± 1.51       +1.55 ± 0.56
+    teacher 256 in [16,8]                               +1.57 ± 0.64       +0.61 ± 0.33
+    teacher 256 in [32,16]                             +12.57 ± 2.94       +9.77 ± 3.80
+    complement 128 in [32,16]                           +3.88 ± 0.66       +0.09 ± 0.23
+    average                                             +6.20 ± 0.86       +3.01 ± 0.97
+B2  two-layer 64 in [24,4]                              +0.93 ± 0.80       −1.49 ± 0.99
+```
+
+Seconds are means over the runs, up to the exact fit or the cap; for the rule list, the slowest seed.
+
+- **B1: linked pairs win, and the link gets credit beyond the climb.** They usually fit the training rows exactly within seconds where plain rewrites run out of time. On the complement‑reading teacher, though, the weighted climb alone generalizes just as well; it only takes longer.
+- **Winning B1 is not evidence for the network itself.** The rule list adds one AND rule at a time, and it gets 100% test on all three teacher tasks, as good as or better than every linked run. These are the kind of task used since Step 36. The teacher there is an OR of ANDs of ANDs, which is the same thing as a flat list of AND rules. So those steps measured how well the search finds rules, not what a second layer adds.
+- **B2: linked pairs don't win.** They are better than plain on 9 seeds and worse on 6, and the average gain is 1.2 standard errors. They do no better than the weighted climb alone, which has the higher average.
+- **On B2 the network itself does matter.** Every version, plain included, beats the rule list on all 16 seeds, by 16 points or more on average. The rule list fits 99.9% of the training rows with 112 rules and still gets only 80% of the test rows.
+- **Linked pairs run out of idle neurons.** On B2, 99% of their stuck steps found no idle first‑layer neuron, and none was left at the end of any run. That fits the idea that new terms use up neurons early that the task needs for something else, but this test doesn't prove it.
+
+**What this doesn't show.**
+- Not that linked pairs do nothing on two‑layer tasks. With 16 seeds the result allows anything from slightly worse than plain to about 2.5 points better.
+- Not that the weighted climb wins B2. It is 2.4 ± 1.5 points above plain there, 1.6 standard errors, and that comparison wasn't planned.
+- Nothing about freeing neurons once they run out, or about linked pairs and the weighted climb switched on together. Neither was tried.
+- Nothing about training without `w`, about 3‑layer students, or about noisy labels. B2 is one task shape at one size.
+- Little about the best a rule learner could do. The rule list is a simple greedy one, used as a reference. A better one might do better on B2.
+
+**Conclusion.** Linked pairs stay in the code as an option of `rewrite_search` (`linked='stuck'`), and so does the weighted climb (`weighted='stuck'`). Both are off by default, and that choice is left open. With them off, runs are the same as before (a test compares them with commit `8ed535c`, from before this step). Linked pairs teach the network to learn rule lists quickly. Whether they help it do what a rule list can't is still open, and the limit they hit is idle neurons, so freeing neurons is the natural next thing to try. Later steps should be judged on tasks like the two‑layer one, since a rule list solves the teacher tasks.
 
 ---
 
@@ -1863,15 +1985,16 @@ Three more scaling dimensions worth separating out:
 | `tests/test_monk2_handbuilt.py` | The MONK-2 rule, the hand-built net's exactness, contradiction-freedom and exact backward |
 | `sat_repr.py` | Step 34: SAT encoding of "can this shape compute this function exactly?", with an exact 6-bit reduction for MONK-2 and per-solve time limits (needs python-sat, installed in `.venv`) |
 | `tests/test_sat_repr.py` | SAT encoder vs exhaustive search, symmetry breaking and counterexample refinement change no verdict, MONK-2 flat-DNF control (skipped without python-sat) |
-| `search.py` | Steps 35–36: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation); `brute_sensitivities` for checking the backward pass; bound-pruned rewrite steps and optional NumPy literal scoring (Step 37); lazy kicks and row-restricted / batched climbs as options (Step 38); multi-start climbs and a progress trace as options (Step 39); rewrites of two same-layer neurons together as an option (Step 40); literal swaps in the greedy climb as an option (Step 41) |
+| `search.py` | Steps 35–36: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation); `brute_sensitivities` for checking the backward pass; bound-pruned rewrite steps and optional NumPy literal scoring (Step 37); lazy kicks and row-restricted / batched climbs as options (Step 38); multi-start climbs and a progress trace as options (Step 39); rewrites of two same-layer neurons together as an option (Step 40); literal swaps in the greedy climb as an option (Step 41); linked rewrites of an idle neuron and one that reads it, and the weighted climb, as options (Step 42) |
 | `tests/test_search.py` | Exactness of flip deltas and rewrite predictions, Boolean and contradiction-free results, reproducibility, diagnosis side-effect free; multi-start rewrites exact and never worse, progress trace (Step 39) |
 | `tests/test_joint.py` | Step 40: joint flip sensitivities vs brute force, exact pair-rewrite predictions, the XOR case, pair pruning changes no result, runs with pairs off identical to commit `048c20e` |
 | `tests/test_swaps.py` | Step 41: swap climbs vs brute force (exact scores, no single add, removal or swap left that gains, no literal with its complement), NumPy and Python paths and row-restricted climbs agree, exact predictions in whole runs, runs with swaps off identical to commit `88ebc4a`, the experiment's rules |
-| `tasks.py` | Step 36: larger synthetic tasks — multiplexers (6–37 inputs) and random teacher networks — and sparse random AND/OR nets for timing the backward pass |
+| `tests/test_linked.py` | Step 42: the weighted climb's score vs a direct count, no literal with its complement, the toy case only a linked pair solves, exact predictions for each kind on random 2- and 3-layer nets, idle neurons never matter, NumPy and Python paths agree, runs with it off identical to commit `8ed535c`, the new tasks and the rule list |
+| `tasks.py` | Step 36: larger synthetic tasks — multiplexers (6–37 inputs) and random teacher networks — and sparse random AND/OR nets for timing the backward pass; Step 42: teachers that read complements, and a two-layer task that is short as a network but long as a rule list |
 | `tests/test_speed.py` | Steps 37–38: sparse weight lists follow every kind of write (flips, rows, slices, reassignment, `set_state`, pickling); forward and reader lists equal the dense scans; the bound-pruned rewrite step equals the exhaustive one; NumPy and Python mask scoring give the same runs; lazy kicks flip n distinct safe weights from the same distribution as the shuffle; row-restricted and batched climbs give the same runs |
 | `tests/test_tasks.py` | Multiplexer labels and splits, teacher labels and balance, sparse-net fan-in, `neuron_sensitivities` vs brute force, time caps keep the best state |
 | `datasets.py` | Loader for the MONK's problems (official splits, one‑hot encoded to 17 bits) |
-| `baselines.py` | Reference learners: majority label, Hamming nearest neighbour, ID3‑style decision tree |
+| `baselines.py` | Reference learners: majority label, Hamming nearest neighbour, ID3‑style decision tree, and a list of AND rules (Step 42) |
 | `data/monks/` | MONK's problems as downloaded from the UCI ML Repository (CC BY 4.0) |
 | `tests/test_datasets_baselines.py` | Loader checked against the documented target concepts; baseline sanity tests |
 | `boolean_learner.py` / `.html` | Earlier single‑layer version |
@@ -2002,7 +2125,7 @@ Extend the final layer from a single OR gate to a vector of OR gates — one per
 
 ### 5. Simultaneous weight updates (batch flips) 🔶 Partly done (Step 35)
 
-*Partly done:* a neuron mask rewrite (Step 35) changes any number of one neuron's weights at once, scored by their exact combined effect, which is the caution below. Step 40 tried changing two neurons of one layer in one step, scored the same way. On 16 stuck states it found no two‑neuron improvement at an affordable cost, and one when it tried every pair, so it is off by default. Step 41 let one neuron's greedy climb swap literals; it was cheap (1.4 plain steps) but improved only 6 of 16 fresh stuck states, so it is off by default too. Still open: pairs where one neuron reads the other, and larger groups. Original note: Aggregate over several error rows and flip more than one beneficial weight per step. One caution carried over directly from Step 10: if several weights are flipped together, they need to be scored by their *combined* effect on true loss, not by summing individual single‑flip scores — two individually‑good flips aren't guaranteed to still be good together, for exactly the reason Step 10 exists.
+*Partly done:* a neuron mask rewrite (Step 35) changes any number of one neuron's weights at once, scored by their exact combined effect, which is the caution below. Step 40 tried changing two neurons of one layer in one step, scored the same way. On 16 stuck states it found no two‑neuron improvement at an affordable cost, and one when it tried every pair, so it is off by default. Step 41 let one neuron's greedy climb swap literals; it was cheap (1.4 plain steps) but improved only 6 of 16 fresh stuck states, so it is off by default too. Step 42 rewrites an idle neuron together with one that reads it. That wins clearly on tasks a plain rule list also solves, and not on a two‑layer task it can't, so it is an option, off by default. Still open: freeing neurons when none is idle, and larger groups. Original note: Aggregate over several error rows and flip more than one beneficial weight per step. One caution carried over directly from Step 10: if several weights are flipped together, they need to be scored by their *combined* effect on true loss, not by summing individual single‑flip scores — two individually‑good flips aren't guaranteed to still be good together, for exactly the reason Step 10 exists.
 
 ### 6. Stochastic minibatch training
 
