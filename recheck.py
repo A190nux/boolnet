@@ -1587,6 +1587,19 @@ def h_references(p, noise, t):
                  ("rules", RuleList))}}]
 
 
+def h_prune(data, widths, t):
+    """Unseen accuracy before and after pruning, on noisy labels: MONK-3's
+    official split (t: the seed) or a fresh split of its rule."""
+    if data == "official":
+        pd, _, pu, _ = monk(3)
+    else:
+        pd, pu = map(PackedData, h_split(3, 5, t))
+    net, row = rewrites(17, widths, pd, t, steps=4000)
+    row.update(claim="H4", data=data, unseen=pct(net, pu), size=net.complexity(),
+               pruned=prune(net, pd))
+    return [{**row, "train pruned": pct(net, pd), "unseen pruned": pct(net, pu)}]
+
+
 def h_moves(widths, t):
     """MONK-2's rule on a fresh split, every move for the same time."""
     tr, te = monk_split(100 + t)
@@ -1612,7 +1625,9 @@ def h_swaps(n, widths, seed):
 def jobs_h():
     return ([(h_steps, p, z, t, w) for p in (2, 1, 3) for z in (0, 5) for w in reversed(H_SHAPES)
              for t in H_SPLITS]
-            + [(h_references, p, z, t) for p in (1, 2, 3) for z in (0, 5) for t in H_SPLITS],
+            + [(h_references, p, z, t) for p in (1, 2, 3) for z in (0, 5) for t in H_SPLITS]
+            + [(h_prune, d, w, t) for w in ([8, 4, 4], [16, 8, 8])
+               for d, ts in (("official", C_SEEDS), ("fresh splits", H_SPLITS)) for t in ts],
             [(h_swaps, n, w, s) for n, w in D_TASKS for s in B_SEEDS]
             + [(h_moves, w, t) for w in ([8, 4, 4], [16, 8, 8]) for t in range(40)])
 
@@ -1681,6 +1696,16 @@ def show_h(rows):
             + f" | swaps - plain {pm(d)}")
     verdict("H3 swaps help in whole runs, though they failed Step 41's test on end states",
             clear(diffs) > 0, pm(diffs))
+
+    print("\n  H4. Pruning nets trained on noisy labels (MONK-3's rule, 4,000 steps)")
+    signs = []
+    for (data, w), g in groups(by["H4"], "data", "widths").items():
+        d = [r["unseen pruned"] - r["unseen"] for r in g]
+        signs.append(clear(d))
+        print(f"    {data:12s} {str(list(w)):10s} weights {mse(r['size'] for r in g)[0]:.0f} ->"
+              f" {mse(r['pruned'] for r in g)[0]:.0f}, unseen {pm([r['unseen'] for r in g])} ->"
+              f" {pm([r['unseen pruned'] for r in g])}, change {pm(d)}")
+    verdict("H4 pruning makes nets trained on noisy labels worse", all(x < 0 for x in signs))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
