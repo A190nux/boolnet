@@ -393,10 +393,20 @@ def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs, arr=None,
                     add[np_] = _BLOCKED
                 if not len(qs):
                     continue
-                sub = arr[qs]
-                cu = _np.bitwise_count(sub & words(up)).sum(axis=1, dtype=_np.int64)
-                cd = _np.bitwise_count(sub & words(down)).sum(axis=1, dtype=_np.int64)
-                g = a + ((cu - cd) if is_and else (n_up - down.bit_count() - cu + cd))
+                # the rows q loses first: the removal of p alone doesn't gain,
+                # so they are the larger set and rule out most literals
+                x = words(down)
+                sub = arr & x if 2 * len(qs) > len(arr) else arr[qs] & x
+                c = _np.bitwise_count(sub).sum(axis=1, dtype=_np.int64)
+                if len(c) > len(qs):
+                    c = c[qs]
+                a = a - c if is_and else a - down.bit_count() + c
+                keep = _np.flatnonzero(a > top - n_up)
+                if not len(keep):
+                    continue
+                qs, a = qs[keep], a[keep]
+                c = _np.bitwise_count(arr[qs] & words(up)).sum(axis=1, dtype=_np.int64)
+                g = a + c if is_and else a + n_up - c
                 t = int(_np.argmax(g))
                 if g[t] > top:
                     top, found = int(g[t]), (p, int(qs[t]))
