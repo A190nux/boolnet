@@ -14,6 +14,12 @@ tasks.py — synthetic Boolean tasks larger than MONK's (README Step 36)
                      representable by construction and any shortfall is
                      search or generalization, not capacity. The input
                      count, the rows and the network can all be scaled.
+  complement_teacher_task(...)
+                     the same, but the teacher's later layers also read
+                     complements (README Step 42).
+  two_layer_task(...)
+                     an OR of ANDs of complemented ANDs: short as a network,
+                     about 256 rules as a flat list (README Step 42).
 
 All generators are seeded and return dicts {input tuple: label}.
 """
@@ -46,16 +52,18 @@ def multiplexer(k, n_train, n_test, seed=0):
     return dict(data[:n_train]), dict(data[n_train:n_train + n_test])
 
 
-def make_teacher(n, widths, seed=0, literals=None, balance=(0.3, 0.7), tries=200):
+def make_teacher(n, widths, seed=0, literals=None, balance=(0.3, 0.7), tries=200,
+                 complements=False):
     """A random all-AND network over n inputs: first-layer neurons read
     `literals` random input literals (default: tried from 2 upwards), later
     neurons 2 random neurons of the layer before, every last-layer neuron
     feeds the output OR. Redrawn until the share of 1-labels on 2,000 random
-    rows is inside `balance`."""
+    rows is inside `balance`. complements=True: later neurons read each of
+    their 2 inputs or its complement at random (README Step 42)."""
     if literals is None:
         for lit in range(2, 9):
             try:
-                return make_teacher(n, widths, seed, lit, balance, tries)
+                return make_teacher(n, widths, seed, lit, balance, tries, complements)
             except RuntimeError:
                 pass
         raise RuntimeError("no balanced teacher found")
@@ -69,7 +77,7 @@ def make_teacher(n, widths, seed=0, literals=None, balance=(0.3, 0.7), tries=200
             m = layer.input_width // 2
             for j in range(layer.output_width):
                 for i in rng.sample(range(m), min(m, literals if k == 0 else 2)):
-                    layer.W[i + (m if (k == 0 and rng.random() < 0.5) else 0)][j] = 1
+                    layer.W[i + (m if ((k == 0 or complements) and rng.random() < 0.5) else 0)][j] = 1
         t.out_w = [1] * widths[-1]
         share = t.forward_packed(probe).bit_count() / probe.n_rows
         if balance[0] <= share <= balance[1]:
@@ -89,6 +97,35 @@ def teacher_task(n, widths, n_train, n_test, seed=0, **kw):
     t = make_teacher(n, widths, seed=seed, **kw)
     rng = random.Random(seed + 1)
     rows = _distinct_rows(rng, n, n_train + n_test)
+    lab = label_rows(t, rows)
+    return ({x: lab[x] for x in rows[:n_train]},
+            {x: lab[x] for x in rows[n_train:]}, t)
+
+
+def complement_teacher_task(n, widths, n_train, n_test, seed=0, **kw):
+    """teacher_task with a teacher whose later layers also read complements
+    (README Step 42), so it is no longer an OR of plain AND terms."""
+    return teacher_task(n, widths, n_train, n_test, seed=seed, complements=True, **kw)
+
+
+def two_layer_task(n_train, n_test, seed=0, n=64, terms=4, reads=6, literals=2):
+    """(train, test, teacher): disjoint random rows labelled by an OR of
+    `terms` neurons, each the AND of `reads` complemented first-layer
+    neurons, each of those the AND of `literals` random literals and used
+    once (README Step 42). As a flat list of AND rules this takes about
+    terms * literals^reads of them (256 by default)."""
+    rng = random.Random(seed)
+    m = terms * reads
+    t = Circuit(n, [('and', m, False), ('and', terms, False)], seed=0)
+    first = [[0] * m for _ in range(2 * n)]
+    for j in range(m):
+        for i in rng.sample(range(n), literals):
+            first[i + (n if rng.random() < 0.5 else 0)][j] = 1
+    t.layers[0].W = first
+    t.layers[1].W = [[int(i >= m and (i - m) // reads == j) for j in range(terms)]
+                     for i in range(2 * m)]
+    t.out_w = [1] * terms
+    rows = _distinct_rows(random.Random(seed + 1), n, n_train + n_test)
     lab = label_rows(t, rows)
     return ({x: lab[x] for x in rows[:n_train]},
             {x: lab[x] for x in rows[n_train:]}, t)

@@ -23,6 +23,8 @@ counts. The searches are:
                 together, scored exactly from their joint flip sensitivity.
                 Optionally (swaps=, README Step 41) the greedy cover also
                 swaps one literal for another where it would stop.
+                Optionally (linked=, README Step 42) a stuck step rewrites
+                an idle neuron together with one that reads it.
 
 All three use one fact about the exact backward pass: called on all rows,
 it gives for every weight the exact rows where flipping it changes the
@@ -710,7 +712,8 @@ class Edit(NamedTuple):
 
 class Rewrite(NamedTuple):
     new_loss: int
-    edits: tuple        # one Edit (single rewrite) or several in one layer (joint)
+    edits: tuple        # one Edit (single rewrite), several in one layer (joint) or
+                        # in neighbouring layers (linked, Step 42)
     new_wrong: int      # predicted wrong cells after all edits
 
 
@@ -931,7 +934,8 @@ def _apply_checked(net, pd, rw):
 def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
                    max_time=None, profile=None, kick_draw='lazy',
                    mask_mode='plain', trace=None, multistart=False, joint=None,
-                   joint_pool=6, joint_budget=8, joint_rounds=4, swaps=None):
+                   joint_pool=6, joint_budget=8, joint_rounds=4, swaps=None,
+                   linked=None, weighted=None, use_w=True):
     """Each step computes the best greedy mask rewrite of every neuron and
     applies the best one if it lowers the loss. When none does, flip `kick`
     random safe weights and continue; after `patience` kicks without a new
@@ -972,13 +976,29 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
     find nothing, before any per-step multistart or pairs (profile counts
     these in 'swap_steps', and in 'swap_hits' those that found a rewrite).
     Multi-start and pair climbs stay plain. Not with mask_mode='batch',
-    which has its own climb. None (default): off, runs as before."""
+    which has its own climb. None (default): off, runs as before.
+
+    linked (README Step 42): 'stuck': on a step where the plain climbs (and
+    swaps, if on) find nothing, try linked_step: an idle neuron rewritten
+    together with one that reads it (AND layers that each read only the
+    layer before). weighted: 'stuck': on such a step, first try weighted_step
+    instead: single rewrites by the weighted climb. Both come before any
+    per-step multistart or pairs, and are counted in the profile
+    ('linked_steps', 'linked_hits', 'weighted_steps', 'weighted_hits', ...).
+    use_w=False runs both without the scoring weight w (see
+    _weighted_climb). None (default): off, runs as before."""
     if joint not in (None, 'stuck', 'restart', 'always'):
         raise ValueError(f"joint must be None, 'stuck', 'restart' or 'always', not {joint!r}")
     if swaps not in (None, 'stuck', 'always'):
         raise ValueError(f"swaps must be None, 'stuck' or 'always', not {swaps!r}")
     if swaps and mask_mode == 'batch':
         raise ValueError("swaps don't work with mask_mode='batch'")
+    if linked not in (None, 'stuck'):
+        raise ValueError(f"linked must be None or 'stuck', not {linked!r}")
+    if weighted not in (None, 'stuck'):
+        raise ValueError(f"weighted must be None or 'stuck', not {weighted!r}")
+    if linked:
+        _check_linkable(net)
     jopts = JointOpts(joint_pool, joint_budget, joint_rounds) if joint else None
     tried_pair = float('inf')     # best loss already pair-searched at a restart
     rng = random.Random(seed)
@@ -1006,6 +1026,12 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
             if profile is not None:
                 profile['swap_steps'] = profile.get('swap_steps', 0) + 1
                 profile['swap_hits'] = profile.get('swap_hits', 0) + (cand is not None)
+        if cand is None and weighted == 'stuck':
+            cand = weighted_step(cache, loss, use_w, profile)
+        is_linked = False
+        if cand is None and linked == 'stuck':
+            cand = linked_step(cache, loss, use_w, profile=profile)
+            is_linked = cand is not None
         if cand is None and multistart and multistart != 'restart':
             cand = best_update(cache, loss, multistart=multistart)
             if profile is not None:
@@ -1019,7 +1045,7 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
             profile['steps'] = profile.get('steps', 0) + 1
         if cand is not None:
             loss = _apply_checked(net, pd, cand)
-            if profile is not None and len(cand.edits) > 1:
+            if profile is not None and len(cand.edits) > 1 and not is_linked:
                 profile['pair_hits'] = profile.get('pair_hits', 0) + 1
         else:
             since += 1
@@ -1222,6 +1248,250 @@ def _pair_step(step_in, threshold, opts, profile=None):
                        ('pair_s', clock() - t0)):
             profile[key] = profile.get(key, 0) + v
     return best
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 5. Linked rewrites: an idle neuron and one that reads it (README Step 42)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# The scoring weight w lives in _weighted_climb and nowhere else. It is an
+# integer that only ranks candidate masks; no network ever holds or reads it.
+# What depends on it: linked_step and weighted_step below, and
+# baselines.RuleList. All three take use_w=False, which leaves w = 1, the
+# plain count of rows, throughout.
+
+def _weighted_climb(lits, P, N, full, forbid, arr=None, use_w=True, start=(), stages=None):
+    """(mask, gain): a set of literals whose AND `a` is 1 on many rows of P
+    and few of N. Climbs by single additions and removals (the best strict
+    gain each time, first in literal order on ties) on w*|P & a| - |N & a|,
+    from the mask `start` with w = max(1, |N| // |P|), then halves w and
+    climbs on from there, down to w = 1. Returns the best true gain
+    |P & a| - |N & a| seen at the end of a stage (the first on ties).
+    use_w=False: only the w = 1 stage. stages: a list of (weight of P,
+    weight of N) to climb with instead. `arr`: the literals as a NumPy array
+    (same result). No mask gets a literal together with its complement."""
+    if stages is None:
+        w = max(1, N.bit_count() // P.bit_count()) if use_w and P else 1
+        stages = []
+        while w:
+            stages.append((w, 1))
+            w //= 2
+    if arr is not None:
+        nbytes = arr.shape[1] * 8
+
+        def counts(x):
+            x = _np.frombuffer(x.to_bytes(nbytes, 'little'), dtype=_np.uint64)
+            return _np.bitwise_count(arr & x).sum(axis=1, dtype=_np.int64)
+    else:
+        def counts(x):
+            return [(x & l).bit_count() for l in lits]
+    mask = set(start)
+    v = _mask_value(lits, mask, full, True)
+    moved, best = True, None
+    for wp, wn in stages:
+        while True:
+            if moved:                   # row counts don't depend on the weights
+                p, n = (P & v).bit_count(), (N & v).bit_count()
+                cp, cn = counts(P & v), counts(N & v)       # after adding each literal
+                without = {}                                # after removing one
+                for i in mask:
+                    u = _mask_value(lits, mask - {i}, full, True)
+                    without[i] = u, (P & u).bit_count(), (N & u).bit_count()
+                blocked = [forbid[i] for i in mask if i in forbid]
+                moved = False
+            s = wp * p - wn * n
+            if arr is not None:
+                g = wp * cp - wn * cn - s
+                g[blocked] = 0
+                for i, (_, pu, nu) in without.items():
+                    g[i] = wp * pu - wn * nu - s
+                i = int(_np.argmax(g))
+                gain = int(g[i])
+            else:
+                g = [wp * a - wn * b - s for a, b in zip(cp, cn)]
+                for i in blocked:
+                    g[i] = 0
+                for i, (_, pu, nu) in without.items():
+                    g[i] = wp * pu - wn * nu - s
+                gain = max(g)
+                i = g.index(gain)
+            if gain <= 0:
+                break
+            if i in mask:
+                mask.discard(i)
+                v = without[i][0]
+            else:
+                mask.add(i)
+                v &= lits[i]
+            moved = True
+        if best is None or p - n > best[1]:
+            best = tuple(sorted(mask)), p - n
+    return best
+
+
+def weighted_step(step_in, loss, use_w=True, profile=None):
+    """The best single rewrite with each AND neuron's mask found by the
+    weighted climb (README Step 42), or None if none lowers `loss`. OR
+    neurons and the output's selection are left to the plain step."""
+    wrong, full = step_in.base ^ step_in.y, step_in.full
+    order = sorted(((wrong & ~sens).bit_count(), k, j)
+                   for k, sk in enumerate(step_in.sens) if step_in.kinds[k] == 'and'
+                   for j, sens in enumerate(sk) if sens)
+    best, best_loss = None, loss
+    for lb, k, j in order:
+        if lb >= best_loss:
+            break
+        lits, cur, sens, _, _, forbid = _neuron_job(step_in, k, j)
+        want = cur ^ wrong
+        P, N = sens & want, sens & ~want
+        if not P:                       # nothing to weigh: the plain climb's case
+            continue
+        arr = _literal_array(step_in, k, lits, full.bit_length())
+        mask, _ = _weighted_climb(lits, P, N, full, forbid, arr, use_w)
+        new_wrong = wrong ^ (sens & (_mask_value(lits, mask, full, True) ^ cur))
+        if new_wrong.bit_count() < best_loss:
+            best_loss = new_wrong.bit_count()
+            best = _rewrite_of(step_in, k, j, best_loss, mask, new_wrong)
+    if profile is not None:
+        profile['weighted_steps'] = profile.get('weighted_steps', 0) + 1
+        profile['weighted_hits'] = profile.get('weighted_hits', 0) + (best is not None)
+    return best
+
+
+def _check_linkable(net):
+    """Linked rewrites are built for AND layers that each read exactly the
+    layer before; refuse anything else."""
+    if (any(kind != 'and' for kind in net.kinds) or any(net.skips[1:])
+            or any(list(net.sources[k]) != [k - 1] for k in range(1, len(net.layers)))):
+        raise NotImplementedError("linked rewrites need AND layers that each read only the "
+                                  "layer before (README Step 42)")
+
+
+def _idle_neurons(step_in):
+    """idle[k]: the neurons of layer k that nothing with a path to the output
+    reads. Rewriting one alone never changes the output."""
+    live, idle = set(step_in.masks['out']), []
+    for k in range(len(step_in.vals) - 1, -1, -1):
+        idle.append([j for j in range(len(step_in.vals[k])) if j not in live])
+        if k:
+            m = len(step_in.vals[k - 1])
+            live = {i % m for j in live for i in step_in.masks[k][j]}
+    return idle[::-1]
+
+
+LINKED_KINDS = ('new', 'block', 'replace')
+
+
+def linked_step(step_in, loss, use_w=True, kinds=LINKED_KINDS, profile=None):
+    """The best linked rewrite, or None if none lowers `loss` (README Step
+    42). An idle neuron a of layer k gets a new mask, and one that reads it
+    changes with it:
+
+      'new'      a new term: a passes up through one idle neuron per layer,
+                 each reading only the one below; the last, b, is one whose
+                 removal changes no output row, and the output selects it.
+      'block'    a neuron b of layer k + 1 becomes b & ~a.
+      'replace'  b drops one input and reads a, or ~a, instead.
+
+    a's targets are the rows where b then decides the output right or wrong.
+    a was idle, so nothing but b changes, and the new wrong rows are exact.
+    On the rows `s` where b decides the output it should be b ^ wrong; for a
+    last-layer b that is the label. Candidates are searched in order of the
+    errors a perfect a would leave; ties go to the first found. Pure: reads
+    only step_in."""
+    if step_in.n_out != 1:
+        raise NotImplementedError("one output only (README Step 40, Design §4)")
+    _check_linkable(step_in.ctx.net)
+    full, base, y, masks, vals = (step_in.full, step_in.base, step_in.y, step_in.masks,
+                                  step_in.vals)
+    wrong, last = base ^ y, len(vals) - 1
+    idle = _idle_neurons(step_in)
+    cands = []          # (bound, order, k, P, N, start mask or None, finish(mask, value))
+
+    def add(bound, k, P, N, start, finish):
+        if P and bound < loss:
+            cands.append((bound, len(cands), k, P, N, start, finish))
+
+    def on_b(k, j, a, sens, cur, keep, v, reads_a):
+        """finish() for a reader b = (k + 1, j) that becomes v & a or v & ~a."""
+        m = len(vals[k])
+
+        def finish(mask, va):
+            new = v & (va if reads_a else ~va)
+            b_mask = tuple(sorted(keep + [a if reads_a else a + m]))
+            return (Edit(k, a, mask), Edit(k + 1, j, b_mask)), wrong ^ (sens & (new ^ cur))
+        return finish
+
+    def on_new(k, chain):
+        def finish(mask, va):
+            edits = [Edit(k, chain[0], mask)]
+            edits += [Edit(k + 1 + t, c, (chain[t],)) for t, c in enumerate(chain[1:])]
+            out = tuple(sorted(set(masks['out']) | {chain[-1]}))
+            return tuple(edits) + (Edit('out', 0, out),), (base | va) ^ y
+        return finish
+
+    spare = [j for j, val in enumerate(vals[last]) if not val & step_in.sens[last][j]]
+    for k in range(last):
+        if not idle[k]:
+            continue
+        a, m = idle[k][0], len(vals[k])
+        if 'new' in kinds and spare and all(idle[k + 1:last]):
+            P = y & ~base
+            add(loss - P.bit_count(), k, P, full & ~(y | base), None,
+                on_new(k, [i[0] for i in idle[k:last]] + spare[:1]))
+        for j, sens in enumerate(step_in.sens[k + 1]):
+            if not sens:
+                continue
+            cur, mask_b = vals[k + 1][j], list(masks[k + 1][j])
+            want = cur ^ wrong
+            if 'block' in kinds:
+                P = sens & cur & ~want
+                add(loss - P.bit_count(), k, P, sens & cur & want, None,
+                    on_b(k, j, a, sens, cur, mask_b, cur, False))
+            if 'replace' not in kinds:
+                continue
+            for p in mask_b:
+                keep = [i for i in mask_b if i != p]
+                v = _mask_value(step_in.lits[k + 1], keep, full, True)
+                one, zero = sens & v & want, sens & v & ~want
+                bound = (wrong & ~sens).bit_count() + (sens & ~v & want).bit_count()
+                for reads_a, P, N in ((True, one, zero), (False, zero, one)):
+                    # the dropped input's own mask, where b reads it the same way
+                    start = masks[k][p % m] if (p < m) == reads_a else None
+                    add(bound, k, P, N, start,
+                        on_b(k, j, a, sens, cur, keep, v, reads_a))
+    if profile is not None:
+        profile['linked_steps'] = profile.get('linked_steps', 0) + 1
+        profile['linked_no_idle'] = profile.get('linked_no_idle', 0) + (not any(idle[:last]))
+    best, best_loss = None, loss
+    for bound, _, k, P, N, start, finish in sorted(cands, key=lambda c: c[:2]):
+        if bound >= best_loss:
+            break
+        lits = step_in.lits[k]
+        forbid = _forbid_map(len(lits))
+        arr = _literal_array(step_in, k, lits, full.bit_length())
+        mask, gain = _weighted_climb(lits, P, N, full, forbid, arr, use_w)
+        if start is not None:
+            m2, g2 = _weighted_climb(lits, P, N, full, forbid, arr, False, start)
+            if g2 > gain:
+                mask = m2
+        edits, new_wrong = finish(mask, _mask_value(lits, mask, full, True))
+        if new_wrong.bit_count() < best_loss:
+            best_loss = new_wrong.bit_count()
+            best = Rewrite(best_loss, edits, new_wrong)
+    if profile is not None and best is not None:
+        profile['linked_hits'] = profile.get('linked_hits', 0) + 1
+        kind = _linked_kind(step_in, best)
+        profile['linked_' + kind] = profile.get('linked_' + kind, 0) + 1
+    return best
+
+
+def _linked_kind(step_in, rw):
+    """Which of LINKED_KINDS a linked rewrite is."""
+    b = rw.edits[-1]
+    if b.k == 'out':
+        return 'new'
+    return 'block' if set(step_in.masks[b.k][b.j]) < set(b.mask) else 'replace'
 
 
 # ─────────────────────────────────────────────────────────────────────────────

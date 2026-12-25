@@ -1,5 +1,5 @@
 """
-test.py — Twenty-seven investigations, each producing numbers to fold back into the README:
+test.py — Twenty-eight investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -31,6 +31,7 @@ test.py — Twenty-seven investigations, each producing numbers to fold back int
  25. Why rewrites slow down past 128 inputs: learning curves, stall states, cheap fixes.
  26. Rewriting two neurons of a layer together (run_joint_section; not in the default run).
  27. Swap moves in the greedy climb (run_swap_section; not in the default run).
+ 28. Linked pairs: an idle neuron and one that reads it (run_linked_section; not in the default run).
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -3256,6 +3257,214 @@ def _swap_print_states(res):
                 c = [r[p, k] / r[p, "plain"] for r in rs]
                 line += f"; {name} step cost mean {sum(c) / len(c):.2f}, max {max(c):.2f}"
         print(line)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 28. Linked pairs: an idle neuron and one that reads it (README Step 42)
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Everything below was fixed before the first run.
+LINK_KNOWN_SEEDS = range(4)      # Step 40's states: the trial saw them, they check the build
+LINK_KNOWN = (15, 1467)          # the trial there: states improved, errors removed
+LINK_FRESH_SEEDS = range(8, 12)  # A: the states the rule is judged on
+LINK_MIN_HITS = 12               # go: linked pairs improve at least this many
+LINK_MAX_COST = 5.0              # ... and a whole stuck step costs at most this many plain steps
+LINK_SECS = 240
+LINK_VERSIONS = {"plain": {}, "weighted": {"weighted": "stuck"}, "linked": {"linked": "stuck"}}
+LINK_B1 = [("teacher", n, tw) for n, tw in SWAP_TASKS] + [("complement", 128, [32, 16])]
+LINK_B1_SEEDS = range(200, 208)
+LINK_B2 = [("two-layer", 64, [24, 4])]
+LINK_B2_SEEDS = range(200, 216)
+
+
+def _linked_data(kind, n, tw, n_test, seed):
+    import tasks
+    if kind == "two-layer":
+        return tasks.two_layer_task(4000, n_test, seed=seed, n=n)[:2]
+    make = tasks.teacher_task if kind == "teacher" else tasks.complement_teacher_task
+    return make(n, tw, 4000, n_test, seed=seed)[:2]
+
+
+def _linked_state_job(job):
+    """An 8,000-step end state (as in Step 40): the errors after a whole
+    stuck step of each kind, and its time (ms): the backward pass, the plain
+    step, and then the search tried when that finds nothing. The Python path
+    must give the same errors; it is not timed."""
+    import search
+    n, tw, seed, full_multi = job
+    pd = PackedData(_linked_data("teacher", n, tw, 10, seed)[0])
+    net = Circuit(n, _students([32, 16]), seed=seed)
+    search.rewrite_search(net, pd, max_steps=JOINT_GATE_STEPS, seed=seed, kick=4, patience=100)
+    loss = search.errors_mask(net, pd).bit_count()
+    nl = lambda rw: loss if rw is None else rw.new_loss
+    then = {"plain": lambda c: loss,
+            "linked": lambda c: nl(search.linked_step(c, loss)),
+            "link no w": lambda c: nl(search.linked_step(c, loss, use_w=False)),
+            "weighted": lambda c: nl(search.weighted_step(c, loss)),
+            "drop": lambda c: _drop_step(c, loss)}
+    if full_multi:
+        then["multi"] = lambda c: nl(search.best_update(c, loss, multistart=True))
+
+    def step(more):
+        def run(_):
+            c = search.rewrite_cache(net, pd)
+            return min(nl(search.best_update(c, loss)), more(c))
+        return run
+    res = {"errors": loss}
+    for name, more in then.items():
+        t, res[name] = _tmin_fresh(lambda: None, step(more), 1 if name == "multi" else 5)
+        res["np", name] = 1000 * t
+    use, search.USE_NUMPY = search.USE_NUMPY, False
+    for name in ("plain", "linked", "link no w", "weighted"):
+        if step(then[name])(None) != res[name]:
+            raise AssertionError(f"{name}: NumPy and Python paths differ")
+    search.USE_NUMPY = use
+    c = search.rewrite_cache(net, pd)
+    rw = search.linked_step(c, loss)
+    res["kind"] = "—" if rw is None else search._linked_kind(c, rw)
+    res["idle"] = [len(i) for i in search._idle_neurons(c)]
+    return n, tuple(tw), seed, res
+
+
+def _linked_gate(rows):
+    """The rule of A over the fresh states' results."""
+    cost = [r["np", "linked"] / r["np", "plain"] for r in rows]
+    g = {"hits": sum(r["linked"] < r["plain"] for r in rows), "cost": sum(cost) / len(cost)}
+    g["go"] = g["hits"] >= LINK_MIN_HITS and g["cost"] <= LINK_MAX_COST
+    return g
+
+
+def _linked_print_states(res):
+    kinds = [k for k in ("linked", "link no w", "weighted", "drop", "multi") if k in res[0][3]]
+    print(f"    {'inputs':>6s} {'teacher':>8s} {'seed':>4s} {'plain':>6s}"
+          + "".join(f" {k:>9s}" for k in kinds) + f" {'kind':>8s} {'idle':>8s} {'ms plain':>9s}"
+          + "".join(f" {'×' + k:>10s}" for k in kinds))
+    for n, tw, s, r in res:
+        if r["plain"] < r["errors"]:
+            print(f"    (not stuck: the plain step goes from {r['errors']} to {r['plain']})")
+        print(f"    {n:6d} {str(list(tw)):>8s} {s:4d} {r['plain']:6d}"
+              + "".join(f" {r[k]:9d}" for k in kinds) + f" {r['kind']:>8s} {str(r['idle']):>8s}"
+              + f" {r['np', 'plain']:9.2f}"
+              + "".join(f" {r['np', k] / r['np', 'plain']:10.2f}" for k in kinds))
+    rs = [r for *_, r in res]
+    for k in kinds:
+        c = [r["np", k] / r["np", "plain"] for r in rs]
+        print(f"    {k:9s} improves {sum(r[k] < r['plain'] for r in rs):2d} of {len(rs)} states,"
+              f" removes {sum(r['plain'] - r[k] for r in rs):4d} of"
+              f" {sum(r['plain'] for r in rs)} errors; whole stuck step: mean"
+              f" {sum(c) / len(c):.2f} plain steps, max {max(c):.2f}")
+
+
+def _linked_train_job(job):
+    """The rule list, then all versions of one task and seed, one after the
+    other on one core, in an order that rotates with the seed."""
+    import search
+    from baselines import RuleList
+    (kind, n, tw), seed, secs = job
+    tr, te = _linked_data(kind, n, tw, 5000, seed)
+    pd, pt = PackedData(tr), PackedData(te)
+    acc = lambda net, p: 1 - (net.forward_packed(p) ^ p.y_mask).bit_count() / p.n_rows
+    t = time.perf_counter()
+    rl = RuleList(tr)
+    out = {"rules": {"secs": time.perf_counter() - t, "train": acc(rl, pd), "test": acc(rl, pt),
+                     "size": len(rl.rules)}}
+    names = list(LINK_VERSIONS)
+    r0 = seed % len(names)
+    for v in names[r0:] + names[:r0]:
+        net, p = Circuit(n, _students([32, 16]), seed=seed), {}
+        r = search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4, patience=100,
+                                  max_time=secs, profile=p, **LINK_VERSIONS[v])
+        c = search.rewrite_cache(net, pd)
+        out[v] = {"errors": (c.base ^ c.y).bit_count(), "train": acc(net, pd),
+                  "test": acc(net, pt), "fit": r["fit"], "secs": r["fit_s"] or r["time_s"],
+                  "steps": r["steps"], "idle": len(search._idle_neurons(c)[0]),
+                  **{k: p.get(k, 0) for k in
+                     ("kicks", "weighted_steps", "weighted_hits", "linked_steps", "linked_hits",
+                      "linked_no_idle", "linked_new", "linked_block", "linked_replace")}}
+    return (kind, n, tuple(tw)), seed, out
+
+
+def _linked_train(name, specs, seeds):
+    jobs = [(spec, s, LINK_SECS) for s in seeds for spec in specs]
+    by = {}
+    for spec, s, out in _pinned_map(_linked_train_job, jobs, label="task-seeds"):
+        by.setdefault(spec, []).append((s, out))
+    print(f"    {'task':24s} {'version':8s} {'fits':>5s} {'errors':>13s} {'train %':>11s}"
+          f" {'test %':>12s} {'secs':>5s} {'steps':>6s} {'kicks':>5s} {'stuck hits':>12s}")
+    for spec, rs in by.items():
+        label = f"{spec[0]} {spec[1]} {list(spec[2])}"
+        for v in LINK_VERSIONS:
+            r = [o[v] for _, o in rs]
+            tr, tr_se = _mean_se([100 * x["train"] for x in r])
+            te, te_se = _mean_se([100 * x["test"] for x in r])
+            e, e_se = _mean_se([x["errors"] for x in r])
+            tot = lambda k: sum(x[k] for x in r)
+            hits = f"{tot(v + '_hits')}/{tot(v + '_steps')}" if v != "plain" else "—"
+            print(f"    {label:24s} {v:8s} {tot('fit'):2d}/{len(r):2d} {e:6.1f} ± {e_se:4.1f}"
+                  f" {tr:5.1f} ± {tr_se:3.1f} {te:5.2f} ± {te_se:4.2f} {tot('secs') / len(r):5.0f}"
+                  f" {tot('steps') / len(r):6.0f} {100 * tot('kicks') / max(1, tot('steps')):4.0f}%"
+                  f" {hits:>12s}")
+            if v == "linked":
+                print(f"    {'':24s} linked hits: new {tot('linked_new')}, block"
+                      f" {tot('linked_block')}, replace {tot('linked_replace')}; stuck steps with"
+                      f" no idle first-layer neuron {tot('linked_no_idle')}/{tot('linked_steps')};"
+                      f" idle at the end {[x['idle'] for x in r]}")
+        r = [o["rules"] for _, o in rs]
+        print(f"    {label:24s} {'rules':8s} {'':5s} {'':13s} {100 * _mean_se([x['train'] for x in r])[0]:5.1f}"
+              f"       {100 * _mean_se([x['test'] for x in r])[0]:5.2f} ± {100 * _mean_se([x['test'] for x in r])[1]:4.2f}"
+              f" {max(x['secs'] for x in r):5.2f}s max, {sum(x['size'] for x in r) / len(r):.1f} rules")
+        for s, o in rs:
+            print(f"      seed {s}: test % " + ", ".join(f"{v} {100 * o[v]['test']:.2f}"
+                                                         for v in list(LINK_VERSIONS) + ["rules"]))
+    verdicts = {}
+    for other in ("plain", "weighted"):
+        diffs = [[100 * (o["linked"]["test"] - o[other]["test"]) for _, o in rs]
+                 for rs in by.values()]
+        v = verdicts[other] = _swap_verdict(diffs)
+        print(f"    linked - {other}, test accuracy, paired by seed (points):")
+        for spec, d, (m, se) in zip(by, diffs, v["tasks"]):
+            print(f"      {f'{spec[0]} {spec[1]} {list(spec[2])}':24s} {m:+6.2f} ± {se:4.2f}"
+                  f"   better / worse: {sum(x > 0 for x in d)} / {sum(x < 0 for x in d)}")
+        print(f"      {'average':24s} {v['avg']:+6.2f} ± {v['se']:4.2f}   "
+              + ("passes" if v["win"] else "does not pass"))
+    print(f"    {name}: linked pairs " + ("WIN" if verdicts["plain"]["win"] else "DO NOT WIN")
+          + "; " + ("the link gets the credit" if verdicts["plain"]["win"] and
+                    verdicts["weighted"]["win"] else "the link gets no separate credit"))
+
+
+def run_linked_section(parts="A"):
+    print("=" * 78)
+    print("28. LINKED PAIRS: AN IDLE NEURON AND ONE THAT READS IT")
+    print("=" * 78)
+    if "A" in parts:
+        print(f"\n  A. State check: {JOINT_GATE_STEPS}-step end states, student [32,16], 4,000 rows")
+        jobs = [(n, tw, s, False) for n, tw in JOINT_GATE_TASKS for s in LINK_KNOWN_SEEDS]
+        known = _pinned_map(_linked_state_job, jobs, label="known states")
+        _linked_print_states(known)
+        same = all(r["errors"] == SWAP_KNOWN[n, tw][s][0] for n, tw, s, r in known)
+        got = (sum(r["linked"] < r["plain"] for *_, r in known),
+               sum(r["plain"] - r["linked"] for *_, r in known))
+        print(f"    the states {'are' if same else 'ARE NOT'} Step 40's; linked pairs improve"
+              f" {got[0]} and remove {got[1]} (the trial: {LINK_KNOWN[0]} and {LINK_KNOWN[1]})")
+        if not same:
+            return
+    if "F" in parts:
+        print("\n  A. The fresh seeds, which decide:")
+        jobs = [(n, tw, s, True) for n, tw in JOINT_GATE_TASKS for s in LINK_FRESH_SEEDS]
+        fresh = _pinned_map(_linked_state_job, jobs, label="fresh states")
+        _linked_print_states(fresh)
+        g = _linked_gate([r for *_, r in fresh])
+        print(f"    rule: linked pairs improve {g['hits']} of {len(fresh)} fresh states (need"
+              f" {LINK_MIN_HITS}); a whole stuck step costs {g['cost']:.2f} plain steps"
+              f" (at most {LINK_MAX_COST:g}): " + ("GO" if g["go"] else "STOP"))
+    if "B" in parts:
+        print(f"\n  B1. Rule-shaped tasks, seeds {LINK_B1_SEEDS[0]}-{LINK_B1_SEEDS[-1]},"
+              f" {LINK_SECS} s a run")
+        _linked_train("B1", LINK_B1, LINK_B1_SEEDS)
+        print(f"\n  B2. The two-layer task, seeds {LINK_B2_SEEDS[0]}-{LINK_B2_SEEDS[-1]},"
+              f" {LINK_SECS} s a run", flush=True)
+        _linked_train("B2", LINK_B2, LINK_B2_SEEDS)
+    print()
 
 
 if __name__ == "__main__":

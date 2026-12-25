@@ -3,10 +3,14 @@ Simple reference learners for {input_tuple: label} Boolean data. Each is
 built from a training dict and is callable on an input tuple, so
 bool_net.evaluate(model, train, test, verbose=False) works on them.
 
-No dependencies beyond the standard library (sklearn isn't assumed).
+No dependencies beyond the standard library (sklearn isn't assumed); RuleList
+uses search.py's mask climb, which scores with NumPy if it is installed.
 """
 
 import math
+
+import search
+from bool_net import PackedData
 
 
 class MajorityLabel:
@@ -111,3 +115,49 @@ class DecisionTree:
         if node[0] == 'leaf':
             return 1
         return self.n_leaves(node[2]) + self.n_leaves(node[3])
+
+
+class RuleList:
+    """An OR of AND rules over the input literals, with no network (README
+    Step 42): the label is 1 where any rule fires. Rules are added one at a
+    time. Each is found by the weighted climb of search.py on the rows still
+    wrongly 0 against those rightly 0, then tightened: the climb goes on with
+    a wrong 1 costing 2, 4 and at last 8 times a right one, and the last
+    version that still lowers the training errors is kept. (Going straight
+    to 8 often ends at a rule that covers nothing.) Stops when no version of
+    the next rule helps.
+
+    rules: literal tuples, i < n for x_i and i >= n for not x_(i - n).
+    use_w=False: find rules without the weight w (see _weighted_climb)."""
+
+    TIGHTEN = (2, 4, 8)
+
+    def __init__(self, data: dict, use_w: bool = True):
+        pd = PackedData(data)
+        lits, full, y = list(pd.aug_masks), pd.full, pd.y_mask
+        self.n = len(lits) // 2
+        forbid, self.rules, out = search._forbid_map(len(lits)), [], 0
+        arr = search._literal_array((0, 0, 0, 0, {}), 0, lits, pd.n_rows)
+        while y & ~out:
+            P, N = y & ~out, full & ~(y | out)
+            mask, gain = search._weighted_climb(lits, P, N, full, forbid, arr, use_w)
+            tight = mask
+            for cost in self.TIGHTEN:
+                tight, g = search._weighted_climb(lits, P, N, full, forbid, arr, start=tight,
+                                                  stages=[(1, cost)])
+                if g > 0:
+                    mask, gain = tight, g
+            if gain <= 0:
+                break
+            self.rules.append(mask)
+            out |= search._mask_value(lits, mask, full, True)
+
+    def forward_packed(self, pd):
+        out = 0
+        for mask in self.rules:
+            out |= search._mask_value(pd.aug_masks, mask, pd.full, True)
+        return out
+
+    def __call__(self, x):
+        return int(any(all(x[i] if i < self.n else not x[i - self.n] for i in r)
+                       for r in self.rules))
