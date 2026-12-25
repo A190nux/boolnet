@@ -1755,7 +1755,73 @@ Pool 6 here has no budget limit. With the budget of 8 it finds the same single i
 - Nothing about pairs where one neuron reads the other, for example a first‑layer term and the second‑layer neuron that uses it. Those need a different algorithm and are untested. Larger groups are untested too.
 - Nothing about whole training runs with pairs switched on. The check looks at single steps from end states, and the tuning grid and accuracy benchmarks planned after it were not run.
 
-**Conclusion.** Same‑layer pair rewrites stay in the code as an option of `rewrite_search` (`joint='stuck'`, `'restart'` or `'always'`), off by default. With it off, runs are the same as before (a test compares them with commit `048c20e`, from before this step). Of Step 39's "coordinated corrections", this search finds almost none within a layer. The clearer weakness is the greedy climb within one neuron. Multi‑start gets around it, but at a few hundred plain steps per use, and Step 39 found no reliable gain from it in training. A better climb at a cost close to the plain one is the more promising next step.
+**Conclusion.** Same‑layer pair rewrites stay in the code as an option of `rewrite_search` (`joint='stuck'`, `'restart'` or `'always'`), off by default. With it off, runs are the same as before (a test compares them with commit `048c20e`, from before this step). Of Step 39's "coordinated corrections", this search finds almost none within a layer. The clearer weakness is the greedy climb within one neuron. Multi‑start gets around it, but at a few hundred plain steps per use, and Step 39 found no reliable gain from it in training. A better climb at a cost close to the plain one is the more promising next step. *(Step 41 tried the simplest one, swapping literals: cheap enough, but it finds too little.)*
+
+---
+
+### Step 41 — Swapping literals in the greedy climb: cheap, but it finds too little
+
+Step 40 left networks where the plain step finds nothing, yet climbing from every single literal often does. So better masks for a single neuron exist and the greedy climb misses them. This step adds the cheapest move that could reach them, swapping one literal for another, and checks on fresh stuck networks whether it finds enough to be worth training with. It doesn't: it improves 6 of 16 states where the rule asked for 8, so the training comparison was not run. Section 27 of `test.py` holds the check (`python3 -c "import test; test.run_swap_section('A')"`, about 7 minutes); it is not part of the default `test.py` run. Everything stays Boolean and is scored by exact integer counts.
+
+**The blind spot.** The climb adds or removes one literal at a time and stops when neither gains. Take a neuron `x2∧¬x1` that should be 1 on input 000 and 0 on 100 and 010 (order x0, x1, x2). It gets two of the three right. Adding `¬x0` changes none of them, because `x2` still holds the neuron at 0. Removing `x2` wins one row and loses another. Doing both gives `¬x0∧¬x1`, which gets all three right.
+
+**Method.** When the climb stops, it applies the best swap if one gains, then goes back to adding and removing. For an AND neuron with value `v`, taking literal `p` out changes the value only on the rows `D` that `p` alone was switching off. Putting `q` in then splits into two parts that don't overlap, and the climb has already scored the first:
+
+```
+D            = without[p] ∧ ¬v
+gain(p → q)  = add(q) + |req1 ∧ D ∧ q| − |req0 ∧ D ∧ q|          exact, no re-simulation
+```
+
+- **OR neurons and the output** are the mirror image: `D = v ∧ ¬without[p]`, and the gain is `add(q) + |req0 ∧ D ∧ ¬q| − |req1 ∧ D ∧ ¬q|`.
+- **Skipping.** No swap gains more than `add(q) + |req1 ∧ D|` (OR: `|req0 ∧ D|`), so literals whose bound can't beat the best swap so far are dropped.
+- **Complements.** A literal whose complement stays in the mask can't come in. `p → ¬p` is allowed, since `p` is leaving.
+- The score rises with every move, so the climb always ends, and never below the plain climb from the same start.
+
+**The check.** End states of 8,000‑step rewrite runs, as in Step 40: four teacher tasks, student [32,16], 4,000 rows. A prototype had already been tried on Step 40's 16 states (seeds 0–3), so those only test the build: one step with swaps gives exactly the prototype's errors on all 16 (8 improve, by 51 errors in total). The question is decided on seeds 4–7, which nothing had been measured on. The rule, fixed beforehand, was to go on to training only if swaps improve at least 8 of these 16 and a whole step with swaps costs at most 2 plain steps on average.
+
+Two other ways to get past the greedy stop are measured beside swaps. *Drop and re‑climb* starts from the better of the two plain ends, takes each literal out in turn, bans it and lets the climb run on; it keeps the best result and repeats while that helps. *Multi‑start* is Step 39's, from the 4 best single literals or from all of them. Errors after one step of each kind, from the same state:
+
+```
+inputs  teacher   seed   errors    swaps    drop and   multi-start  multi-start
+                         (plain)            re-climb   top 4        all
+  64    [32,16]     4      137       136       135         90           90
+                    5      257       255       254        245          245
+                    6       90        90        89         90           85
+                    7       99        98        90         99           94
+ 128    [32,16]     4      397       397       394        396          392
+                    5      215       212       212        214          193
+                    6      208       203       202        205          197
+                    7      426       426       418        408          408
+ 256    [16,8]      4      235       235       235        235          235
+                    5      736       736       736        736          736
+                    6      115       115       115        115          115
+                    7       94        94        94         94           94
+ 256    [32,16]     4      660       653       653        657          652
+                    5       94        94        73         73           73
+                    6      708       708       702        706          695
+                    7       62        62        62         62           62
+
+states improved                        6        11          9           11
+errors removed                        19        69        108          167
+whole step, in plain steps:  mean   1.39      3.18       3.49          233
+                              max   1.70      5.30       4.41          419
+```
+
+The plain step finds nothing in any of the 16. Costs are on node00 with NumPy scoring, the path training runs use, backward pass included, with 8 runs in parallel, each on a core of its own. On the Python path without NumPy, a step with swaps costs 1.29 plain steps on average and 1.45 at most.
+
+- **Swaps pass on cost and fail on results:** 1.39 plain steps against the 2 allowed, but 6 of 16 states against the 8 needed.
+- **What they find is small.** They remove 1–7 errors per improved state, 19 in all, which is 11% of what full multi‑start removes. On seeds 0–3 it was 22%, and most of that came from one state (432 → 401).
+- **Most better masks are more than one exchange away.** Full multi‑start improves 11 of the 16 states. Swaps find something in 6 of those 11, and match its result in none.
+- **Drop and re‑climb improves the same 11 states as full multi‑start,** at a small fraction of the cost, but removes fewer errors (69 against 167). It is never worse than swaps here and once beats full multi‑start (90 against 94). It costs 3.2 plain steps, though, about as much as top‑4 multi‑start (3.5), which did worse than plain climbs in Step 39's training runs.
+- **Five states have nothing for any of these searches,** among them all four with 256 inputs and the small teacher. On seeds 0–3, the same task was where swaps gained most.
+
+**What this doesn't show.**
+- Nothing about training with swaps. The rule stopped the comparison before it ran, so whether many small, cheap gains add up over a run is untested. The code for it is in section 27 (parts B and C), with its seeds and rule fixed and its results unseen; it has only been smoke‑tested with 3‑second runs on other seeds.
+- Not that swaps never help. They improve some states at a low cost, and 6 against 8 on 16 states is a narrow miss. The bar was set before the run and was not moved.
+- Nothing about drop and re‑climb in training. It was only measured on single steps.
+- The fresh states come from the same four tasks as Step 40, with one student shape and one row count.
+
+**Conclusion.** Swaps stay in the code as an option of `rewrite_search` (`swaps='stuck'` or `'always'`), off by default. With it off, runs are the same as before (a test compares them with commit `88ebc4a`, from before this step). Finding the masks the greedy climb misses takes more than one exchange, and the searches that go further cost about 3 plain steps or more on average. The cheap fix to the climb that Step 40 hoped for isn't this one. Step 40's open list is unchanged: rewriting two neurons together when one reads the other, and larger groups.
 
 ---
 
@@ -1797,9 +1863,10 @@ Three more scaling dimensions worth separating out:
 | `tests/test_monk2_handbuilt.py` | The MONK-2 rule, the hand-built net's exactness, contradiction-freedom and exact backward |
 | `sat_repr.py` | Step 34: SAT encoding of "can this shape compute this function exactly?", with an exact 6-bit reduction for MONK-2 and per-solve time limits (needs python-sat, installed in `.venv`) |
 | `tests/test_sat_repr.py` | SAT encoder vs exhaustive search, symmetry breaking and counterexample refinement change no verdict, MONK-2 flat-DNF control (skipped without python-sat) |
-| `search.py` | Steps 35–36: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation); `brute_sensitivities` for checking the backward pass; bound-pruned rewrite steps and optional NumPy literal scoring (Step 37); lazy kicks and row-restricted / batched climbs as options (Step 38); multi-start climbs and a progress trace as options (Step 39); rewrites of two same-layer neurons together as an option (Step 40) |
+| `search.py` | Steps 35–36: exact single-flip deltas from one backward pass, a plateau/local-optimum diagnosis, tabu search, integer-acceptance annealing and neuron mask rewrites (Boolean target propagation); `brute_sensitivities` for checking the backward pass; bound-pruned rewrite steps and optional NumPy literal scoring (Step 37); lazy kicks and row-restricted / batched climbs as options (Step 38); multi-start climbs and a progress trace as options (Step 39); rewrites of two same-layer neurons together as an option (Step 40); literal swaps in the greedy climb as an option (Step 41) |
 | `tests/test_search.py` | Exactness of flip deltas and rewrite predictions, Boolean and contradiction-free results, reproducibility, diagnosis side-effect free; multi-start rewrites exact and never worse, progress trace (Step 39) |
 | `tests/test_joint.py` | Step 40: joint flip sensitivities vs brute force, exact pair-rewrite predictions, the XOR case, pair pruning changes no result, runs with pairs off identical to commit `048c20e` |
+| `tests/test_swaps.py` | Step 41: swap climbs vs brute force (exact scores, no single add, removal or swap left that gains, no literal with its complement), NumPy and Python paths and row-restricted climbs agree, exact predictions in whole runs, runs with swaps off identical to commit `88ebc4a`, the experiment's rules |
 | `tasks.py` | Step 36: larger synthetic tasks — multiplexers (6–37 inputs) and random teacher networks — and sparse random AND/OR nets for timing the backward pass |
 | `tests/test_speed.py` | Steps 37–38: sparse weight lists follow every kind of write (flips, rows, slices, reassignment, `set_state`, pickling); forward and reader lists equal the dense scans; the bound-pruned rewrite step equals the exhaustive one; NumPy and Python mask scoring give the same runs; lazy kicks flip n distinct safe weights from the same distribution as the shuffle; row-restricted and batched climbs give the same runs |
 | `tests/test_tasks.py` | Multiplexer labels and splits, teacher labels and balance, sparse-net fan-in, `neuron_sensitivities` vs brute force, time caps keep the best state |
@@ -1935,7 +2002,7 @@ Extend the final layer from a single OR gate to a vector of OR gates — one per
 
 ### 5. Simultaneous weight updates (batch flips) 🔶 Partly done (Step 35)
 
-*Partly done:* a neuron mask rewrite (Step 35) changes any number of one neuron's weights at once, scored by their exact combined effect, which is the caution below. Step 40 tried changing two neurons of one layer in one step, scored the same way. On 16 stuck states it found no two‑neuron improvement at an affordable cost, and one when it tried every pair, so it is off by default. Still open: pairs where one neuron reads the other, and larger groups. Original note: Aggregate over several error rows and flip more than one beneficial weight per step. One caution carried over directly from Step 10: if several weights are flipped together, they need to be scored by their *combined* effect on true loss, not by summing individual single‑flip scores — two individually‑good flips aren't guaranteed to still be good together, for exactly the reason Step 10 exists.
+*Partly done:* a neuron mask rewrite (Step 35) changes any number of one neuron's weights at once, scored by their exact combined effect, which is the caution below. Step 40 tried changing two neurons of one layer in one step, scored the same way. On 16 stuck states it found no two‑neuron improvement at an affordable cost, and one when it tried every pair, so it is off by default. Step 41 let one neuron's greedy climb swap literals; it was cheap (1.4 plain steps) but improved only 6 of 16 fresh stuck states, so it is off by default too. Still open: pairs where one neuron reads the other, and larger groups. Original note: Aggregate over several error rows and flip more than one beneficial weight per step. One caution carried over directly from Step 10: if several weights are flipped together, they need to be scored by their *combined* effect on true loss, not by summing individual single‑flip scores — two individually‑good flips aren't guaranteed to still be good together, for exactly the reason Step 10 exists.
 
 ### 6. Stochastic minibatch training
 
