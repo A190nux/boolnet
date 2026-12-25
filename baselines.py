@@ -128,7 +128,9 @@ class RuleList:
     the next rule helps.
 
     rules: literal tuples, i < n for x_i and i >= n for not x_(i - n).
-    use_w=False: find rules without the weight w (see _weighted_climb)."""
+    use_w=False: find rules without the weight w (see _weighted_climb).
+    PROVISIONAL: w, and the costs in TIGHTEN, are scoring weights kept for
+    now; whether they fit the project's Boolean rule is still open."""
 
     TIGHTEN = (2, 4, 8)
 

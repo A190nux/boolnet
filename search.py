@@ -986,7 +986,9 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
     per-step multistart or pairs, and are counted in the profile
     ('linked_steps', 'linked_hits', 'weighted_steps', 'weighted_hits', ...).
     use_w=False runs both without the scoring weight w (see
-    _weighted_climb). None (default): off, runs as before."""
+    _weighted_climb). None (default): off, runs as before.
+    PROVISIONAL: both options use w, which is kept for now; whether it fits
+    the project's Boolean rule is still open."""
     if joint not in (None, 'stuck', 'restart', 'always'):
         raise ValueError(f"joint must be None, 'stuck', 'restart' or 'always', not {joint!r}")
     if swaps not in (None, 'stuck', 'always'):
@@ -1254,7 +1256,10 @@ def _pair_step(step_in, threshold, opts, profile=None):
 # 5. Linked rewrites: an idle neuron and one that reads it (README Step 42)
 # ─────────────────────────────────────────────────────────────────────────────
 #
-# The scoring weight w lives in _weighted_climb and nowhere else. It is an
+# PROVISIONAL: the scoring weight w is kept for now. Whether it fits the
+# project's Boolean rule is still open (README Step 42).
+#
+# w lives in _weighted_climb and nowhere else. It is an
 # integer that only ranks candidate masks; no network ever holds or reads it.
 # What depends on it: linked_step and weighted_step below, and
 # baselines.RuleList. All three take use_w=False, which leaves w = 1, the
@@ -1269,7 +1274,10 @@ def _weighted_climb(lits, P, N, full, forbid, arr=None, use_w=True, start=(), st
     |P & a| - |N & a| seen at the end of a stage (the first on ties).
     use_w=False: only the w = 1 stage. stages: a list of (weight of P,
     weight of N) to climb with instead. `arr`: the literals as a NumPy array
-    (same result). No mask gets a literal together with its complement."""
+    (same result). No mask gets a literal together with its complement.
+
+    PROVISIONAL: w is kept for now; whether it fits the project's Boolean
+    rule is still open (README Step 42)."""
     if stages is None:
         w = max(1, N.bit_count() // P.bit_count()) if use_w and P else 1
         stages = []
@@ -1332,7 +1340,8 @@ def _weighted_climb(lits, P, N, full, forbid, arr=None, use_w=True, start=(), st
 def weighted_step(step_in, loss, use_w=True, profile=None):
     """The best single rewrite with each AND neuron's mask found by the
     weighted climb (README Step 42), or None if none lowers `loss`. OR
-    neurons and the output's selection are left to the plain step."""
+    neurons and the output's selection are left to the plain step.
+    PROVISIONAL: depends on the weight w (see _weighted_climb)."""
     wrong, full = step_in.base ^ step_in.y, step_in.full
     order = sorted(((wrong & ~sens).bit_count(), k, j)
                    for k, sk in enumerate(step_in.sens) if step_in.kinds[k] == 'and'
@@ -1398,7 +1407,8 @@ def linked_step(step_in, loss, use_w=True, kinds=LINKED_KINDS, profile=None):
     On the rows `s` where b decides the output it should be b ^ wrong; for a
     last-layer b that is the label. Candidates are searched in order of the
     errors a perfect a would leave; ties go to the first found. Pure: reads
-    only step_in."""
+    only step_in. PROVISIONAL: a's mask is found with the weight w (see
+    _weighted_climb) unless use_w=False."""
     if step_in.n_out != 1:
         raise NotImplementedError("one output only (README Step 40, Design §4)")
     _check_linkable(step_in.ctx.net)
