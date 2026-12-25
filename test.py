@@ -1,5 +1,5 @@
 """
-test.py — Twenty-five investigations, each producing numbers to fold back into the README:
+test.py — Twenty-seven investigations, each producing numbers to fold back into the README:
 
   1. Rerun XOR(n=2) and Parity(n=3) convergence stats with real, reproducible seeds
      (replaces old convergence claims with numbers from THIS run).
@@ -29,6 +29,8 @@ test.py — Twenty-five investigations, each producing numbers to fold back into
  23. Speed: sparse weight lists, a faster mask search; identical to Step 36, timed per part.
  24. Lazy kicks, row-restricted and batched climbs: speed, identity, and accuracy effects.
  25. Why rewrites slow down past 128 inputs: learning curves, stall states, cheap fixes.
+ 26. Rewriting two neurons of a layer together (run_joint_section; not in the default run).
+ 27. Swap moves in the greedy climb (run_swap_section; not in the default run).
 
 Fast correctness tests live in tests/ (python3 -m unittest discover -s tests).
 
@@ -2955,6 +2957,306 @@ def run_joint_section(parts="AB"):
         best = min((ci for ci in scores if ci), key=lambda ci: (scores[ci], ci))
         print(f"    chosen: {_joint_cfg_name(JOINT_TUNE[best])} (score {scores[best]:.3f})")
     print()
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 27. Swap moves in the greedy climb (README Step 41)
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Everything below was fixed before the first run.
+SWAP_KNOWN_SEEDS = range(4)      # Step 40's states: seen before, they check the build
+SWAP_KNOWN = {                   # (inputs, teacher): [(errors, after one step with swaps)]
+    (64, (32, 16)): [(125, 124), (234, 234), (74, 74), (190, 190)],
+    (128, (32, 16)): [(280, 280), (359, 359), (562, 559), (439, 439)],
+    (256, (16, 8)): [(432, 401), (362, 362), (261, 261), (469, 467)],
+    (256, (32, 16)): [(505, 501), (676, 674), (215, 208), (587, 586)],
+}
+SWAP_FRESH_SEEDS = range(4, 8)   # A: the states the rule is judged on
+SWAP_MIN_HITS = 8                # go: swaps beat the plain step on at least this many
+SWAP_MAX_COST = 2.0              # ... at a mean cost of at most this many plain steps
+SWAP_TASKS = [(128, [32, 16]), (256, [16, 8]), (256, [32, 16])]      # Step 39 C
+SWAP_SECS = 240
+SWAP_VERSIONS = [None, "always", "stuck"]
+SWAP_TUNE_SEEDS = range(100, 104)
+SWAP_JUDGE_SEEDS = range(200, 216)
+SWAP_JUDGED = None               # C: the version B chose (set after B, before C)
+SWAP_PROCESSES = 8
+
+
+def _pin_worker(cpus):
+    import os
+    os.sched_setaffinity(0, {cpus.get()})
+
+
+def _pinned_map(fn, jobs, label="runs"):
+    """_parallel_map with each of SWAP_PROCESSES workers pinned to a physical
+    core of its own (the fastest ones), so that everything one job times or
+    compares runs on the same core. Where that isn't possible: unpinned."""
+    import os
+    import sys
+    from multiprocessing import Pool, Queue
+    try:
+        cores = {}
+        for c in sorted(os.sched_getaffinity(0)):
+            d = f"/sys/devices/system/cpu/cpu{c}/"
+            sib = open(d + "topology/thread_siblings_list").read()
+            cores.setdefault(sib, (-int(open(d + "cpufreq/cpuinfo_max_freq").read()), c))
+        cpus = [c for _, c in sorted(cores.values())[:SWAP_PROCESSES]]
+    except (OSError, AttributeError):
+        cpus = []
+    if len(cpus) < SWAP_PROCESSES:
+        return _parallel_map(fn, jobs, SWAP_PROCESSES, label)
+    q = Queue()
+    for c in cpus:
+        q.put(c)
+    out, t0 = [None] * len(jobs), time.perf_counter()
+    with Pool(SWAP_PROCESSES, _pin_worker, (q,)) as pool:
+        todo = [(fn, i, j) for i, j in enumerate(jobs)]
+        for done, (i, r) in enumerate(pool.imap_unordered(_indexed, todo), 1):
+            out[i] = r
+            print(f"\r    [{done}/{len(jobs)} {label}, {time.perf_counter() - t0:5.0f}s]",
+                  end="", file=sys.stderr, flush=True)
+    print(file=sys.stderr)
+    return out
+
+
+def _drop_reclimb(lits, req1, req0, full, is_and, current, forbid, arr):
+    """(mask, score): from the better of the two plain ends, take each
+    literal out in turn, ban it and let the plain climb run on; keep the best
+    result (ties: the lowest literal) and repeat while that helps. A banned
+    literal is replaced by the constant that changes nothing, so the climb
+    never adds it."""
+    import search
+    mask, sc = search._best_mask(lits, req1, req0, full, is_and, current, forbid, arr)
+    lits = list(lits)
+    const = full if is_and else 0
+    if arr is not None:
+        arr = arr.copy()
+        row = search._np.frombuffer(const.to_bytes(arr.shape[1] * 8, "little"),
+                                    dtype=search._np.uint64)
+    while True:
+        best = None
+        for p in sorted(mask):
+            keep, lits[p] = lits[p], const
+            if arr is not None:
+                keep_row = arr[p].copy()
+                arr[p] = row
+            m, s = search._best_mask(lits, req1, req0, full, is_and, current, forbid, arr,
+                                     only_from=[mask - {p}])
+            lits[p] = keep
+            if arr is not None:
+                arr[p] = keep_row
+            if best is None or s > best[1]:
+                best = (m, s)
+        if best is None or best[1] <= sc:
+            return mask, sc
+        mask, sc = best
+
+
+def _drop_step(step_in, loss):
+    """The lowest errors after one step of drop-and-re-climb rewrites (loss if
+    none improves), searching neurons in bound order as best_update does."""
+    import search
+    full, wrong = step_in.full, step_in.base ^ step_in.y
+    neurons = [(k, j) for k, sk in enumerate(step_in.sens) for j, c in enumerate(sk) if c]
+    order = sorted([((wrong & ~step_in.sens[k][j]).bit_count(), i, k, j)
+                    for i, (k, j) in enumerate(neurons)] + [(0, len(neurons), "out", None)])
+    best = loss
+    for lb, _, k, j in order:
+        if lb >= best:
+            break
+        lits, cur, sens, is_and, mask, forbid = search._neuron_job(step_in, k, j)
+        arr = search._literal_array(step_in, k, lits, full.bit_length())
+        want = (cur ^ wrong) & full
+        _, sc = _drop_reclimb(lits, sens & want, sens & ~want & full, full, is_and, mask,
+                              forbid, arr)
+        best = min(best, lb + sens.bit_count() - sc)
+    return best
+
+
+def _swap_state_job(job):
+    """An 8,000-step end state (as in Step 40): the errors after one step of
+    each kind, and what the whole step costs (ms, backward pass included),
+    with NumPy scoring and on the Python path."""
+    import search
+    import tasks
+    n, tw, seed, full_multi = job
+    pd = PackedData(tasks.teacher_task(n, tw, 4000, 10, seed=seed)[0])
+    net = Circuit(n, _students([32, 16]), seed=seed)
+    search.rewrite_search(net, pd, max_steps=JOINT_GATE_STEPS, seed=seed, kick=4, patience=100)
+    rc = lambda: search.rewrite_cache(net, pd)
+    t_back, r0 = _tmin_fresh(lambda: None, lambda _: rc(), 5)
+    loss = (r0.base ^ r0.y).bit_count()
+
+    def step(**kw):
+        def run(c):
+            rw = search.best_update(c, loss, **kw)
+            return loss if rw is None else rw.new_loss
+        return run
+    kinds = {"plain": (step(), 5), "swaps": (step(swaps=True), 5),
+             "drop": (lambda c: _drop_step(c, loss), 3), "top4": (step(multistart=4), 3)}
+    if full_multi:
+        kinds["multi"] = (step(multistart=True), 1)
+    res = {"errors": loss}
+    use = search.USE_NUMPY
+    for path, on in (("np", True), ("py", False)):
+        search.USE_NUMPY = on
+        for name, (fn, reps) in kinds.items():
+            if path == "py" and name == "multi":
+                continue
+            t, e = _tmin_fresh(rc, fn, reps)
+            if res.setdefault(name, e) != e:
+                raise AssertionError(f"{name}: NumPy and Python paths differ")
+            res[path, name] = 1000 * (t_back + t)
+    search.USE_NUMPY = use
+    return n, tuple(tw), seed, res
+
+
+def _swap_gate(rows, path="np"):
+    """The rule of A over the fresh states' results: swaps must beat the plain
+    step on SWAP_MIN_HITS states, and a whole step with swaps must cost at
+    most SWAP_MAX_COST plain steps on average (NumPy scoring: what the
+    training runs use)."""
+    cost = [r[path, "swaps"] / r[path, "plain"] for r in rows]
+    g = {"hits": sum(r["swaps"] < r["plain"] for r in rows), "cost": sum(cost) / len(cost)}
+    g["go"] = g["hits"] >= SWAP_MIN_HITS and g["cost"] <= SWAP_MAX_COST
+    return g
+
+
+def _swap_train_job(job):
+    """All versions of one task and seed, one after the other on one core, in
+    an order that rotates with the seed."""
+    import search
+    import tasks
+    ti, seed, versions, secs = job
+    n, tw = SWAP_TASKS[ti]
+    tr, te, _ = tasks.teacher_task(n, tw, 4000, 5000, seed=seed)
+    pd, pt = PackedData(tr), PackedData(te)
+    out = {}
+    r0 = seed % len(versions)
+    for v in list(versions[r0:]) + list(versions[:r0]):
+        net, p = Circuit(n, _students([32, 16]), seed=seed), {}
+        r = search.rewrite_search(net, pd, max_steps=10 ** 9, seed=seed, kick=4, patience=100,
+                                  max_time=secs, swaps=v, profile=p)
+        err = search.errors_mask(net, pd).bit_count()
+        out[v] = {"errors": err, "train": 1 - err / len(tr), "fit": err == 0,
+                  "test": 1 - compute_loss(net, pt) / len(te), "steps": r["steps"],
+                  "kicks": p.get("kicks", 0), "swap_steps": p.get("swap_steps", 0),
+                  "swap_hits": p.get("swap_hits", 0)}
+    return ti, seed, out
+
+
+def _swap_verdict(diffs):
+    """The rule of C. diffs: per task, the paired changes in test accuracy
+    (swaps - plain). The average is the mean of the task means, its standard
+    error sqrt(sum of the tasks' squared ones) / tasks. Swaps win if the
+    average is at least 2 standard errors above zero and no task is more
+    than 2 of its own below."""
+    ms = [_mean_se(d) for d in diffs]
+    avg = sum(m for m, _ in ms) / len(ms)
+    se = math.sqrt(sum(s * s for _, s in ms)) / len(ms)
+    return {"tasks": ms, "avg": avg, "se": se,
+            "win": avg > 0 and avg >= 2 * se and all(m >= -2 * s for m, s in ms)}
+
+
+def _swap_train_table(by, versions):
+    print(f"    {'task':20s} {'version':8s} {'fits':>6s} {'errors':>14s} {'train':>12s}"
+          f" {'test':>12s} {'steps':>7s} {'kicks':>6s} {'swap hits':>13s}")
+    for ti, (n, tw) in enumerate(SWAP_TASKS):
+        for v in versions:
+            rs = by[ti, v]
+            e, es = _mean_se([r["errors"] for r in rs])
+            tr, trs = _mean_se([100 * r["train"] for r in rs])
+            te, tes = _mean_se([100 * r["test"] for r in rs])
+            st = sum(r["steps"] for r in rs)
+            ss = sum(r["swap_steps"] for r in rs)
+            hits = f"{sum(r['swap_hits'] for r in rs)}/{ss}" if ss else "—"
+            print(f"    {f'{n} in {tw}':20s} {v or 'plain':8s} {sum(r['fit'] for r in rs):3d}/{len(rs):2d}"
+                  f" {e:7.1f} ± {es:4.1f} {tr:5.1f} ± {trs:3.1f}  {te:5.1f} ± {tes:3.1f}"
+                  f" {st / len(rs):7.0f} {100 * sum(r['kicks'] for r in rs) / st:5.0f}% {hits:>13s}")
+
+
+def _swap_train(seeds, versions):
+    jobs = [(ti, s, versions, SWAP_SECS) for s in seeds for ti in range(len(SWAP_TASKS))]
+    by = {}
+    for ti, s, out in _pinned_map(_swap_train_job, jobs, label="task-seeds"):
+        for v, r in out.items():
+            by.setdefault((ti, v), []).append(r)
+    return by
+
+
+def run_swap_section(parts="A"):
+    print("=" * 78)
+    print("27. SWAP MOVES IN THE GREEDY CLIMB")
+    print("=" * 78)
+    if "A" in parts:
+        print(f"\n  A. State check: {JOINT_GATE_STEPS}-step end states, student [32,16], 4,000 rows")
+        jobs = [(n, tw, s, False) for n, tw in JOINT_GATE_TASKS for s in SWAP_KNOWN_SEEDS]
+        known = _pinned_map(_swap_state_job, jobs, label="known states")
+        bad = [(n, tw, s, r["errors"], r["swaps"]) for n, tw, s, r in known
+               if (r["errors"], r["swaps"]) != SWAP_KNOWN[n, tw][s]]
+        _swap_print_states(known)
+        if bad:
+            print(f"    THE BUILD IS WRONG: these differ from the plan's table: {bad}")
+            return
+        print("    all 16 match the plan's table; now the fresh seeds, which decide:")
+        jobs = [(n, tw, s, True) for n, tw in JOINT_GATE_TASKS for s in SWAP_FRESH_SEEDS]
+        fresh = _pinned_map(_swap_state_job, jobs, label="fresh states")
+        _swap_print_states(fresh)
+        g = _swap_gate([r for *_, r in fresh])
+        print(f"    rule: swaps improve {g['hits']} of {len(fresh)} fresh states (need"
+              f" {SWAP_MIN_HITS}); a step with swaps costs {g['cost']:.2f} plain steps"
+              f" (at most {SWAP_MAX_COST:g}): " + ("GO" if g["go"] else "STOP"))
+    if "B" in parts:
+        print(f"\n  B. Choosing: seeds {SWAP_TUNE_SEEDS[0]}-{SWAP_TUNE_SEEDS[-1]}, {SWAP_SECS} s a run")
+        by = _swap_train(SWAP_TUNE_SEEDS, SWAP_VERSIONS)
+        _swap_train_table(by, SWAP_VERSIONS)
+        scores = _joint_tune_scores({(ti, SWAP_VERSIONS.index(v)): rs
+                                     for (ti, v), rs in by.items()},
+                                    len(SWAP_TASKS), len(SWAP_VERSIONS))
+        for ci, v in enumerate(SWAP_VERSIONS):
+            print(f"    errors relative to plain, mean over tasks: {v or 'plain':8s} {scores[ci]:.3f}")
+        ci = min(range(1, len(SWAP_VERSIONS)), key=lambda c: (scores[c], c))
+        print(f"    goes on to C: {SWAP_VERSIONS[ci]!r}")
+    if "C" in parts:
+        if SWAP_JUDGED is None:
+            raise RuntimeError("set SWAP_JUDGED to the version B chose")
+        print(f"\n  C. Judging {SWAP_JUDGED!r}: seeds {SWAP_JUDGE_SEEDS[0]}-{SWAP_JUDGE_SEEDS[-1]},"
+              f" {SWAP_SECS} s a run")
+        by = _swap_train(SWAP_JUDGE_SEEDS, [None, SWAP_JUDGED])
+        _swap_train_table(by, [None, SWAP_JUDGED])
+        diffs = [[100 * (a["test"] - b["test"]) for a, b in
+                  zip(by[ti, SWAP_JUDGED], by[ti, None])] for ti in range(len(SWAP_TASKS))]
+        v = _swap_verdict(diffs)
+        print("    change in test accuracy against plain, paired by seed (points):")
+        for (n, tw), d, (m, se) in zip(SWAP_TASKS, diffs, v["tasks"]):
+            print(f"    {f'{n} in {tw}':20s} {m:+6.2f} ± {se:4.2f}   better / worse:"
+                  f" {sum(x > 0 for x in d)} / {sum(x < 0 for x in d)}")
+        print(f"    {'average':20s} {v['avg']:+6.2f} ± {v['se']:4.2f}   "
+              + ("SWAPS WIN" if v["win"] else "SWAPS DO NOT WIN"))
+    print()
+
+
+def _swap_print_states(res):
+    kinds = [k for k in ("swaps", "drop", "top4", "multi") if k in res[0][3]]
+    print(f"    {'inputs':>6s} {'teacher':>8s} {'seed':>4s} {'errors':>6s} {'plain':>6s}"
+          + "".join(f" {k:>6s}" for k in kinds) + f" {'ms plain':>9s}"
+          + "".join(f" {'×' + k:>7s}" for k in kinds) + "   (Python path)")
+    for n, tw, s, r in res:
+        rel = lambda p, k: (f"{r[p, k] / r[p, 'plain']:7.2f}" if (p, k) in r else f"{'—':>7s}")
+        print(f"    {n:6d} {str(list(tw)):>8s} {s:4d} {r['errors']:6d} {r['plain']:6d}"
+              + "".join(f" {r[k]:6d}" for k in kinds) + f" {r['np', 'plain']:9.2f}"
+              + "".join(f" {rel('np', k)}" for k in kinds)
+              + f" {r['py', 'plain']:9.2f}" + "".join(f" {rel('py', k)}" for k in kinds))
+    rs = [r for *_, r in res]
+    for k in kinds:
+        line = (f"    {k:6s} improves {sum(r[k] < r['plain'] for r in rs):2d} of {len(rs)} states,"
+                f" removes {sum(r['plain'] - r[k] for r in rs):4d} errors")
+        for p, name in (("np", "NumPy"), ("py", "Python")):
+            if (p, k) in rs[0]:
+                c = [r[p, k] / r[p, "plain"] for r in rs]
+                line += f"; {name} step cost mean {sum(c) / len(c):.2f}, max {max(c):.2f}"
+        print(line)
+
 
 if __name__ == "__main__":
     run_convergence_section()

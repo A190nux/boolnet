@@ -21,6 +21,8 @@ counts. The searches are:
                 since only that neuron's value changes. Optionally (joint=,
                 README Step 40) two neurons of one layer are rewritten
                 together, scored exactly from their joint flip sensitivity.
+                Optionally (swaps=, README Step 41) the greedy cover also
+                swaps one literal for another where it would stop.
 
 All three use one fact about the exact backward pass: called on all rows,
 it gives for every weight the exact rows where flipping it changes the
@@ -314,8 +316,11 @@ def _neurons(net):
     return out + [('out', None)]
 
 
+_BLOCKED = -(1 << 60)            # add gain of a literal a swap may not bring in
+
+
 def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs, arr=None,
-               extra_starts=()):
+               extra_starts=(), swaps=False, only_from=None):
     """Greedy: the set of literal indices whose AND (or OR) agrees with the
     most rows of req1 (want 1) and req0 (want 0). Hill-climbs by single
     literal additions and removals (the best strict gain each time, first in
@@ -323,7 +328,12 @@ def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs, arr=None,
     the better (mask, score). Additions are scored incrementally: one AND /
     OR with the literal and two popcounts. `arr`: the literals as a NumPy
     (literals × words) uint64 array; if given, every addition of one climb
-    step is scored in one vectorized pass (same result)."""
+    step is scored in one vectorized pass (same result).
+
+    swaps (README Step 41): when no addition or removal gains, apply the
+    best swap (literal p out, q in) if one gains, and climb on; ties go to
+    the lowest p, then the lowest q. only_from: climb from these masks
+    instead of from the empty and the current one."""
     req0 = req0 & full
     if arr is not None:
         nbytes = arr.shape[1] * 8
@@ -353,6 +363,60 @@ def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs, arr=None,
                 v |= lits[i]
         return v
 
+    def best_swap(mask, v, without, add):
+        """(gain, p, q, new value) of the best swap, or None if none gains.
+        Without p the value changes on the rows D that only p decides, and
+        q's effect splits into its add gain (off D) and a part on D:
+        AND: add(q) + |req1 & D & q| - |req0 & D & q|
+        OR:  add(q) + |req0 & D & ~q| - |req1 & D & ~q|
+        `add`: every literal's add gain at v (Python path: None for those in
+        the mask or whose complement is; NumPy path: raw, blocked here)."""
+        top, found = 0, None
+        if arr is not None:
+            raw, add = add, add.copy()
+            blocked = list(mask) + [forbid_pairs[i] for i in mask if i in forbid_pairs]
+            add[blocked] = _BLOCKED
+        for p in sorted(mask):
+            w = without[p]
+            D = (w & ~v) if is_and else (v & ~w)
+            up, down = (req1 & D, req0 & D) if is_and else (req0 & D, req1 & D)
+            n_up = up.bit_count()
+            np_ = forbid_pairs.get(p)            # p -> its complement: allowed
+            if np_ in mask:                      # (unless a start mask held both)
+                np_ = None
+            if arr is not None:
+                if np_ is not None:
+                    add[np_] = raw[np_]
+                qs = _np.flatnonzero(add > top - n_up)
+                a = add[qs]
+                if np_ is not None:
+                    add[np_] = _BLOCKED
+                if not len(qs):
+                    continue
+                sub = arr[qs]
+                cu = _np.bitwise_count(sub & words(up)).sum(axis=1, dtype=_np.int64)
+                cd = _np.bitwise_count(sub & words(down)).sum(axis=1, dtype=_np.int64)
+                g = a + ((cu - cd) if is_and else (n_up - down.bit_count() - cu + cd))
+                t = int(_np.argmax(g))
+                if g[t] > top:
+                    top, found = int(g[t]), (p, int(qs[t]))
+                continue
+            for q, a in enumerate(add):
+                if q == np_:
+                    a = ((req0 & v).bit_count() - (req1 & v).bit_count() if is_and else
+                         (req1 & ~v).bit_count() - (req0 & ~v).bit_count())
+                if a is None or a + n_up <= top:
+                    continue
+                x = lits[q] if is_and else ~lits[q]
+                g = a + (up & x).bit_count() - (down & x).bit_count()
+                if g > top:
+                    top, found = g, (p, q)
+        if found is None:
+            return None
+        p, q = found
+        w = without[p]
+        return top, p, q, (w & lits[q]) if is_and else (w | lits[q])
+
     def climb(mask):
         mask = set(mask)
         v = value(mask)
@@ -372,6 +436,8 @@ def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs, arr=None,
                     suf = (suf & lits[order[t]]) if is_and else (suf | lits[order[t]])
             if arr is not None:
                 g = add_gains(v)
+                if swaps:
+                    add = g.copy()              # before members are overwritten
                 for i in mask:
                     w = without[i]
                     g[i] = ((req1 & w).bit_count() + (req0 & ~w).bit_count()) - s
@@ -385,6 +451,8 @@ def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs, arr=None,
                 lits_loop = ()
             else:
                 lits_loop = range(len(lits))
+                if swaps:
+                    add = [None] * len(lits)
             for i in lits_loop:
                 if i in mask:
                     w = without[i]
@@ -399,10 +467,19 @@ def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs, arr=None,
                     else:
                         won = lits[i] & ~v              # rows switched on
                         g = (req1 & won).bit_count() - (req0 & won).bit_count()
+                    if swaps:
+                        add[i] = g
                 if g > best_gain:
                     best_gain, best_i = g, i
             if best_i is None:
-                return mask, s
+                swap = best_swap(mask, v, without, add) if swaps and mask else None
+                if swap is None:
+                    return mask, s
+                gain, p, q, v = swap
+                mask.discard(p)
+                mask.add(q)
+                s += gain
+                continue
             if best_i in mask:
                 mask.discard(best_i)
                 v = without[best_i]
@@ -411,6 +488,8 @@ def _best_mask(lits, req1, req0, full, is_and, current, forbid_pairs, arr=None,
                 v = (v & lits[best_i]) if is_and else (v | lits[best_i])
             s += best_gain
 
+    if only_from is not None:
+        return max((climb(set(m)) for m in only_from), key=lambda t: t[1])
     a = climb(set())
     b = climb(set(current))
     best = max(a, b, key=lambda t: t[1])
@@ -511,7 +590,7 @@ def _mask_value(lits, mask, full, is_and):
 
 
 def _rewrite_given(lits, cur_val, sens, wrong, full, is_and, current, forbid, arr=None,
-                   starts=(), climb_on=None):
+                   starts=(), climb_on=None, swaps=False):
     """The best greedy mask for one neuron whose say over the output is
     `sens` (rows where flipping its value flips the output), with `wrong`
     the rows the output currently gets wrong (README Steps 35, 40). On its
@@ -519,15 +598,18 @@ def _rewrite_given(lits, cur_val, sens, wrong, full, is_and, current, forbid, ar
     climb picks the mask agreeing with most of them. Returns (new loss,
     sorted mask, the neuron's new value, the new wrong rows) — exact, since
     only this neuron's value changes. climb_on: (lits, arr, req1, req0,
-    full) to climb on instead (the row-restricted climb of Step 38)."""
+    full) to climb on instead (the row-restricted climb of Step 38). swaps:
+    let the climb swap literals too (Step 41)."""
     want = (cur_val ^ wrong) & full
     req1 = sens & want
     req0 = sens & ~want & full
     if climb_on is None:
-        mask, sc = _best_mask(lits, req1, req0, full, is_and, current, forbid, arr, starts)
+        mask, sc = _best_mask(lits, req1, req0, full, is_and, current, forbid, arr, starts,
+                              swaps)
     else:
         lr, ar, r1, r0, fr = climb_on(req1, req0)
-        mask, sc = _best_mask(lr, r1, r0, fr, is_and, current, forbid, ar, starts)
+        mask, sc = _best_mask(lr, r1, r0, fr, is_and, current, forbid, ar, starts,
+                              swaps)
     new_loss = (wrong & ~sens).bit_count() + sens.bit_count() - sc
     v = _mask_value(lits, mask, full, is_and)
     return new_loss, tuple(sorted(mask)), v, wrong ^ (sens & (v ^ cur_val))
@@ -547,7 +629,7 @@ def _neuron_job(step_in, k, j):
             set(step_in.masks[k][j]), _forbid_map(len(lits)))
 
 
-def _single(step_in, loss_wrong, k, j, rows=False, multistart=False):
+def _single(step_in, loss_wrong, k, j, rows=False, multistart=False, swaps=False):
     """(new loss, sorted mask, new wrong rows) for neuron (k, j)'s best
     rewrite, or None if it has no say. Pure: reads only the StepInput."""
     job = _neuron_job(step_in, k, j)
@@ -573,19 +655,20 @@ def _single(step_in, loss_wrong, k, j, rows=False, multistart=False):
             lits_r, arr_r, (r1, r0), full_r = _restrict(step_in, k, arr, sens, (req1, req0))
             return lits_r, arr_r, r1, r0, full_r
     nl, mask, _, new_wrong = _rewrite_given(lits, cur_val, sens, loss_wrong, full, is_and,
-                                            current, forbid, arr, starts, climb_on)
+                                            current, forbid, arr, starts, climb_on, swaps)
     return nl, mask, new_wrong
 
 
-def best_rewrite(net, pd, k, j, cache=None, rows=False, multistart=False):
+def best_rewrite(net, pd, k, j, cache=None, rows=False, multistart=False, swaps=False):
     """(new loss, mask) for the best greedy rewrite of one neuron's mask
     (k = 'out': the output OR's selection out_w), or None if the neuron has
     no say on any row. `cache`: a StepInput from rewrite_cache(); computed
     here if not given. rows=True runs the climb on the neuron's decided
-    rows only (Step 38; same result)."""
+    rows only (Step 38; same result). swaps=True lets the climb swap
+    literals (Step 41)."""
     if cache is None:
         cache = rewrite_cache(net, pd)
-    res = _single(cache, cache.base ^ cache.y, k, j, rows, multistart)
+    res = _single(cache, cache.base ^ cache.y, k, j, rows, multistart, swaps)
     if res is None:
         return None
     return res[0], set(res[1])
@@ -638,12 +721,14 @@ def _rewrite_of(step_in, k, j, nl, mask, new_wrong):
     return Rewrite(nl, (Edit(k, 0 if k == 'out' else j, tuple(sorted(mask))),), new_wrong)
 
 
-def best_update(step_in, loss, joint=None, mode='plain', multistart=False, profile=None):
+def best_update(step_in, loss, joint=None, mode='plain', multistart=False, profile=None,
+                swaps=False):
     """The best improving update from one StepInput (README Step 40): a
     Rewrite with the lowest new loss, or None if nothing lowers `loss`.
     Pure: reads only step_in. With joint=None, the single-neuron rewrite
     search of best_rewrite_step (same choice). mode: 'plain' or 'rows'
-    (Step 38); multistart as in Step 39."""
+    (Step 38); multistart as in Step 39; swaps: single rewrites climb with
+    swaps (Step 41), pairs don't."""
     if step_in.n_out != 1:
         raise NotImplementedError("one output only (README Step 40, Design §4)")
     sens_all = step_in.sens
@@ -670,7 +755,8 @@ def best_update(step_in, loss, joint=None, mode='plain', multistart=False, profi
             if lb > best[0]:
                 break
             continue
-        res = _single(step_in, wrong, k, j, rows=(mode == 'rows'), multistart=multistart)
+        res = _single(step_in, wrong, k, j, rows=(mode == 'rows'), multistart=multistart,
+                      swaps=swaps)
         if profile is not None:
             profile['searched'] = profile.get('searched', 0) + 1
         if res is None:
@@ -798,10 +884,11 @@ def _apply_mask(net, k, j, mask):
         layer.W[i][j] = int(i in mask)
 
 
-def _step_update(net, pd, loss, cache, profile, mode, joint=None):
+def _step_update(net, pd, loss, cache, profile, mode, joint=None, swaps=False):
     """One step's best update as a Rewrite: the best single rewrite, and
     with `joint` (JointOpts) a pair rewrite if strictly better. Step 38's
-    'batch' mode keeps its own single path, which reads the net."""
+    'batch' mode keeps its own single path, which reads the net and has no
+    swaps (rewrite_search refuses the combination)."""
     if mode == 'batch' and _np is not None and USE_NUMPY:
         c = _best_rewrite_step_batch(net, pd, loss, cache, profile)
         single = None
@@ -815,7 +902,7 @@ def _step_update(net, pd, loss, cache, profile, mode, joint=None):
             return single
         pair = _pair_step(cache, loss if single is None else single.new_loss, joint, profile)
         return single if pair is None else pair
-    return best_update(cache, loss, joint=joint, mode=mode, profile=profile)
+    return best_update(cache, loss, joint=joint, mode=mode, profile=profile, swaps=swaps)
 
 
 def _apply_checked(net, pd, rw):
@@ -834,7 +921,7 @@ def _apply_checked(net, pd, rw):
 def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
                    max_time=None, profile=None, kick_draw='lazy',
                    mask_mode='plain', trace=None, multistart=False, joint=None,
-                   joint_pool=6, joint_budget=8, joint_rounds=4):
+                   joint_pool=6, joint_budget=8, joint_rounds=4, swaps=None):
     """Each step computes the best greedy mask rewrite of every neuron and
     applies the best one if it lowers the loss. When none does, flip `kick`
     random safe weights and continue; after `patience` kicks without a new
@@ -867,9 +954,21 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
     multistart), before kicking; 'restart': once per best state, when the
     search returns to it (after multistart='restart', if that is on);
     'always': every step, applied when strictly better than the best
-    single. None (default): off, runs as before."""
+    single. None (default): off, runs as before.
+
+    swaps (README Step 41): let the greedy climb of single rewrites also
+    swap one literal for another where no addition or removal gains.
+    'always': in every climb; 'stuck': only on a step where the plain climbs
+    find nothing, before any per-step multistart or pairs (profile counts
+    these in 'swap_steps', and in 'swap_hits' those that found a rewrite).
+    Multi-start and pair climbs stay plain. Not with mask_mode='batch',
+    which has its own climb. None (default): off, runs as before."""
     if joint not in (None, 'stuck', 'restart', 'always'):
         raise ValueError(f"joint must be None, 'stuck', 'restart' or 'always', not {joint!r}")
+    if swaps not in (None, 'stuck', 'always'):
+        raise ValueError(f"swaps must be None, 'stuck' or 'always', not {swaps!r}")
+    if swaps and mask_mode == 'batch':
+        raise ValueError("swaps don't work with mask_mode='batch'")
     jopts = JointOpts(joint_pool, joint_budget, joint_rounds) if joint else None
     tried_pair = float('inf')     # best loss already pair-searched at a restart
     rng = random.Random(seed)
@@ -891,7 +990,12 @@ def rewrite_search(net, pd, max_steps=3000, seed=0, kick=8, patience=30,
         cache = rewrite_cache(net, pd, profile)
         t1 = clock()
         cand = _step_update(net, pd, loss, cache, profile, mask_mode,
-                            jopts if joint == 'always' else None)
+                            jopts if joint == 'always' else None, swaps == 'always')
+        if cand is None and swaps == 'stuck':
+            cand = best_update(cache, loss, mode=mask_mode, swaps=True)
+            if profile is not None:
+                profile['swap_steps'] = profile.get('swap_steps', 0) + 1
+                profile['swap_hits'] = profile.get('swap_hits', 0) + (cand is not None)
         if cand is None and multistart and multistart != 'restart':
             cand = best_update(cache, loss, multistart=multistart)
             if profile is not None:
