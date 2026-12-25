@@ -12,7 +12,7 @@ against a rule fixed before its first run.
     python3 recheck.py --try 6 B    run 6 of part B's jobs as a check, save nothing
 
 Every run becomes one JSON row in results/step43/<part>.jsonl, and every
-table is made from those rows. Parts B, E and F compare runs at equal time:
+table is made from those rows. Parts B, E, F and H compare runs at equal time:
 each job runs all its versions on one pinned core, and nothing else should
 run on the machine meanwhile.
 
@@ -29,6 +29,10 @@ switched in for one run at a time by variant():
                   slots, and most of those are empty, so it mostly adds.
   least gain      a rewrite counts only if it removes at least g errors.
   no reuse        every hidden neuron has one possible reader (NoReuse).
+
+Parts A-G test the claims; their rules were committed before their first
+run. Part H tests what those runs turned up, again on fresh data and with
+its rules committed before its own first run.
 """
 
 import argparse
@@ -384,16 +388,28 @@ def a_teacher(n, widths, seed):
 
 
 def a_parity(n, seed):
-    data = {x: sum(x) % 2 for x in all_inputs(n)}
-    _, row = rewrites(n, [2 ** (n - 1)], PackedData(data), seed, steps=20000)
-    row.update(claim="A2", trainer="rewrites", inputs=n)
-    out = [row]
+    data, out = {x: sum(x) % 2 for x in all_inputs(n)}, []
+    for width in (2 ** (n - 1), 2 ** n):
+        _, row = rewrites(n, [width], PackedData(data), seed, steps=20000)
+        row.update(claim="A2", trainer="rewrites", inputs=n)
+        out.append(row)
     if n <= 3:                      # and with the documented flip trainer
         net = train_with_restarts(n, [2 ** (n - 1)], data, max_steps=500, n_restarts=10,
                                   verbose=False, seed=seed)
         out.append({"claim": "A2", "trainer": "train_with_restarts", "inputs": n, "seed": seed,
                     "widths": [2 ** (n - 1)], "fit": compute_loss(net, data) == 0})
     return out
+
+
+def a_parity_built(n):
+    """The same layer set by hand: one neuron per odd row, reading all of it."""
+    pd = PackedData({x: sum(x) % 2 for x in all_inputs(n)})
+    net = Circuit(n, ands([2 ** (n - 1)]), density=0)
+    for j, x in enumerate(x for x in all_inputs(n) if sum(x) % 2):
+        for i, v in enumerate(x):
+            net.flip_weight(('layer', 0, i if v else i + n, j))
+    return [{"claim": "A2", "trainer": "by hand", "inputs": n, "widths": [2 ** (n - 1)],
+             "fit": net.forward_packed(pd) == pd.y_mask}]
 
 
 def a_density(seed):
@@ -480,6 +496,7 @@ def jobs_a():
     return ([(a_teacher, n, w, s) for n in (64, 128, 256) for w in ((16, 8), (32, 16))
              for s in TEACHER_SEEDS]
             + [(a_parity, n, s) for n in range(6, 1, -1) for s in range(400, 420)]
+            + [(a_parity_built, n) for n in range(2, 9)]
             + [(a_density, s) for s in range(400, 420)] + [(a_overlap, p) for p in (1, 2, 3)]
             + [(f, s) for f in (a_backward, a_demorgan, a_positive) for s in range(400, 700)]
             + [(a_lazy, s) for s in range(10)]), []
@@ -504,15 +521,20 @@ def show_a(rows):
             all(lo <= spans[w][0] and spans[w][1] <= hi
                 for w, lo, hi in (((16, 8), 7, 8), ((32, 16), 13, 16))),
             "found {}-{} and {}-{}".format(*spans[16, 8], *spans[32, 16]))
-    print("\n  A2. Parity with one layer of 2^(n-1) neurons, all 2^n rows, 20 seeds")
+    print("\n  A2. Parity with one layer of 2^(n-1) neurons or twice that, all 2^n rows, 20 seeds")
     fit = {}
-    for (n, trainer), g in sorted(groups(by["A2"], "inputs", "trainer").items()):
-        fit[n, trainer] = fits(g)
+    for (trainer, n, w), g in sorted(groups(by["A2"], "trainer", "inputs", "widths").items()):
+        if trainer == "by hand":
+            fit[n] = fits(g)
+            continue
+        fit[trainer, n, w[0]] = fits(g)
         steps = [r["steps"] for r in g if r["fit"] and "steps" in r]
-        print(f"    n = {n}, [{2 ** (n - 1)}], {trainer:20s} exact in {fits(g)}/{len(g)}"
+        print(f"    n = {n}, {str(list(w)):5s} {trainer:20s} exact in {fits(g)}/{len(g)}"
               + (f", median {median(steps)} steps" if steps else ""))
-    verdict("A2 one layer can do XOR", fit[2, "rewrites"] >= 19
-            and all(fit[n, "rewrites"] for n in range(2, 7)))
+    print(f"    built by hand, [2^(n-1)]: exact for n = {', '.join(str(n) for n in range(2, 9) if fit[n])}")
+    least = {n: fit["rewrites", n, 2 ** (n - 1)] for n in range(2, 7)}
+    verdict("A2 one layer learns XOR", least[2] >= 19)
+    verdict("A2 and parity up to 6 bits, with the fewest neurons it needs", all(least.values()))
     m, se = mse(r["literals"] for r in by["A3"])
     print(f"\n  A3. 512 inputs, density 0.05: {m:.2f} ± {se:.2f} literals per first-layer neuron;"
           f" {sum(r['ever 1'] for r in by['A3'])} of {32 * len(by['A3'])} neurons are ever 1")
@@ -923,6 +945,22 @@ def show_smallest(rows, key, value):
 CV_FLIP = {"[8,4]": ([8, 4], {}), "[8,4] stuck50": ([8, 4], FLIP), "[15] stuck50": ([15], FLIP),
            "[20] stuck50": ([20], FLIP)}                                  # cheapest first
 CV_REWRITES = {"[8,4]": [8, 4], "[16]": [16], "[8,4,4]": [8, 4, 4], "[16,8,8]": [16, 8, 8]}
+MARKS = (10, 20, 40, 80, 160, 320, 1000, 4000)      # steps after which a run is looked at
+
+
+def at_marks(widths, train, seed, *tests):
+    """One run's best net so far after each of MARKS steps: its accuracy on
+    the training rows and on each of `tests`, as one list per data set. (The
+    run starts over for every mark; the same seed takes the same steps.)"""
+    pd, out = PackedData(train), []
+    packed = [pd] + [PackedData(t) for t in tests]
+    for m in MARKS:
+        if not out or out[-1][0] < 100:                  # an exact fit stays as it is
+            net, _ = rewrites(17, widths, pd, seed, steps=m)
+            now = [100 * (1 - (net.forward_packed(t) ^ t.y_mask).bit_count() / t.n_rows)
+                   for t in packed]
+        out.append(now)
+    return [list(x) for x in zip(*out)]
 
 
 def cv_run(trainer, p, seed, cfg, fold):
@@ -940,11 +978,12 @@ def cv_run(trainer, p, seed, cfg, fold):
     if trainer == "train()":
         widths, kw = CV_FLIP[cfg]
         net = train_with_restarts(17, widths, tr, n_restarts=3, verbose=False, seed=net_seed, **kw)
+        acc = [100 * sum(net(x) == y for x, y in data.items()) / len(data)
+               for data in (tr, te, unseen)]
     else:
-        net, _ = rewrites(17, CV_REWRITES[cfg], PackedData(tr), 5000 + net_seed, steps=4000)
-    share = lambda data: 100 * sum(net(x) == y for x, y in data.items()) / len(data)
+        acc = at_marks(CV_REWRITES[cfg], tr, 5000 + net_seed, te, unseen)
     return [{"claim": "C1", "trainer": trainer, "problem": p, "seed": seed, "config": cfg,
-             "fold": fold, "train": share(tr), "official": share(te), "unseen": share(unseen)}]
+             "fold": fold, "train": acc[0], "official": acc[1], "unseen": acc[2]}]
 
 
 def jobs_cv():
@@ -956,12 +995,24 @@ def jobs_cv():
 
 def show_cv(rows):
     print("\n  C1. Step 25's protocol: configuration by 5-fold CV, 10 seeds; official and unseen rows")
+    flat = []                          # one row per configuration, a step count being part of it
+    for r in rows:
+        if r["trainer"] == "train()":
+            flat.append(r)
+            continue
+        for i, m in enumerate(MARKS):
+            row = {**r, "config": f"{r['config']} {m} steps",
+                   **{k: r[k][i] for k in ("train", "official", "unseen")}}
+            flat.append({**row, "trainer": "rewrites, steps by CV too"})
+            if m == MARKS[-1]:
+                flat.append({**row, "trainer": "rewrites, 4,000 steps"})
     tie = None
-    for trainer, configs in (("train()", list(CV_FLIP)), ("rewrites", list(CV_REWRITES))):
+    for trainer, configs in (
+            ("train()", list(CV_FLIP)),
+            ("rewrites, 4,000 steps", [f"{c} 4000 steps" for c in CV_REWRITES]),
+            ("rewrites, steps by CV too", [f"{c} {m} steps" for m in MARKS for c in CV_REWRITES])):
         for p in (1, 2, 3):
-            g = [r for r in rows if r["trainer"] == trainer and r["problem"] == p]
-            if not g:
-                continue
+            g = [r for r in flat if r["trainer"] == trainer and r["problem"] == p]
             at = {(r["seed"], r["config"], r["fold"]): r for r in g}
             chosen = []
             for s in range(10):
@@ -974,13 +1025,13 @@ def show_cv(rows):
             new = [x for x in te if x not in tr]
             t_new = 100 * sum(tree(x) == te[x] for x in new) / len(new)
             m, se = mse(r["unseen"] for r in chosen)
-            print(f"    MONK-{p} {trainer:8s} official {pm([r['official'] for r in chosen], 1):>11s}"
+            print(f"    MONK-{p} {trainer:25s} official {pm([r['official'] for r in chosen], 1):>11s}"
                   f" (tree {t_off:.1f})   unseen {pm([r['unseen'] for r in chosen], 1):>11s}"
                   f" (tree {t_new:.1f})   chosen: "
                   + ", ".join(f"{c} x{n}" for c, n in Counter(r["config"] for r in chosen).items()))
-            for c in configs:
+            for c in configs if len(configs) < 5 else ():
                 f = [at[s, c, None] for s in range(10)]
-                print(f"        {c:14s} CV {mse(at[s, c, k]['unseen'] for s in range(10) for k in range(5))[0]:5.1f}"
+                print(f"        {c:19s} CV {mse(at[s, c, k]['unseen'] for s in range(10) for k in range(5))[0]:5.1f}"
                       f"   train {mse(r['train'] for r in f)[0]:5.1f}   official"
                       f" {pm([r['official'] for r in f], 1):>11s}   unseen {pm([r['unseen'] for r in f], 1):>11s}")
             if trainer == "train()" and p == 2:
@@ -1491,12 +1542,154 @@ def show_g(rows):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# H. What the first runs turned up, on fresh data
+# ─────────────────────────────────────────────────────────────────────────────
+
+H_SHAPES = ([16], [8, 4, 4], [16, 8, 8])
+H_ROWS = {1: 124, 2: 169, 3: 122}                   # training rows, as in the official sets
+H_SPLITS = range(24)
+H_SECS = 8
+H_MOVES = {"plain": {}, "multi-start": {"multistart": True}, "swaps": {"swaps": "stuck"},
+           "pairs": {"joint": "stuck"}, "weighted": {"weighted": "stuck"},
+           "masks": {"weighted": "stuck", "climb": "masks"}, "linked": {"linked": "stuck"}}
+
+
+def h_split(p, noise, t):
+    """(train, test): random training rows under MONK's rule p, `noise`
+    percent of their labels flipped, and all other rows with clean labels."""
+    rows, rng = sorted(load_monks(p)[1].items()), random.Random(9000 + t)
+    rng.shuffle(rows)
+    tr, te = dict(rows[:H_ROWS[p]]), dict(rows[H_ROWS[p]:])
+    for x in rng.sample(list(tr), round(len(tr) * noise / 100)):
+        tr[x] = 1 - tr[x]
+    return tr, te
+
+
+def h_steps(p, noise, t, widths):
+    """5-fold CV accuracy after each of MARKS steps, and the unseen accuracy
+    of the same shape trained on all the training rows."""
+    tr, te = h_split(p, noise, t)
+    rows, cv = list(tr.items()), []
+    for i in range(5):
+        fold = dict(rows[i::5])
+        cv.append(at_marks(widths, {x: y for x, y in rows if x not in fold}, 10 * t + i, fold)[1])
+    train_acc, unseen = at_marks(widths, tr, 10 * t + 9, te)
+    return [{"claim": "H1", "problem": p, "noise": noise, "split": t, "widths": widths,
+             "cv": [sum(c) / 5 for c in zip(*cv)], "train": train_acc, "unseen": unseen}]
+
+
+def h_references(p, noise, t):
+    tr, te = h_split(p, noise, t)
+    share = lambda m: 100 * sum(m(x) == y for x, y in te.items()) / len(te)
+    return [{"claim": "H1 references", "problem": p, "noise": noise, "split": t,
+             **{name: share(make(tr)) for name, make in
+                (("majority", MajorityLabel), ("nearest", NearestNeighbour), ("tree", DecisionTree),
+                 ("rules", RuleList))}}]
+
+
+def h_moves(widths, t):
+    """MONK-2's rule on a fresh split, every move for the same time."""
+    tr, te = monk_split(100 + t)
+    pd, pu, out = PackedData(tr), PackedData(te), []
+    for move in rotated(H_MOVES, t):
+        net, row = rewrites(17, widths, pd, t, secs=H_SECS, **H_MOVES[move])
+        row.update(claim="H2", move=move, unseen=pct(net, pu))
+        out.append(row)
+    return out
+
+
+def h_swaps(n, widths, seed):
+    """Whole runs with swaps on Step 41's kind of task, for the same time."""
+    tr, te = make_task(("teacher", n, widths, 4000), seed)
+    pd, pt, out = PackedData(tr), PackedData(te), []
+    for move in rotated(("plain", "swaps", "weighted"), seed):
+        net, row = rewrites(n, [32, 16], pd, seed, secs=30, **H_MOVES[move])
+        row.update(claim="H3", inputs=n, teacher=list(widths), move=move, test=pct(net, pt))
+        out.append(row)
+    return out
+
+
+def jobs_h():
+    return ([(h_steps, p, z, t, w) for p in (2, 1, 3) for z in (0, 5) for w in reversed(H_SHAPES)
+             for t in H_SPLITS]
+            + [(h_references, p, z, t) for p in (1, 2, 3) for z in (0, 5) for t in H_SPLITS],
+            [(h_swaps, n, w, s) for n, w in D_TASKS for s in B_SEEDS]
+            + [(h_moves, w, t) for w in ([8, 4, 4], [16, 8, 8]) for t in range(40)])
+
+
+def show_h(rows):
+    by = groups(rows, "claim")
+    print(f"\n  H1. Choosing the number of steps by 5-fold CV, {len(H_SPLITS)} fresh splits per line,"
+          " unseen %")
+    print(f"    {'':22s} {'tree':>13s} {'rule list':>13s} | shape by CV, {MARKS[-1]:,} steps |"
+          f" shape and steps by CV | difference | against the tree | steps chosen (median)")
+    cost = [(i, w) for i in range(len(MARKS)) for w in H_SHAPES]        # cheapest first
+    signs = {}
+    for (p, z), g in sorted(groups(by["H1"], "problem", "noise").items()):
+        ref = {r["split"]: r for r in by["H1 references"] if (r["problem"], r["noise"]) == (p, z)}
+        at = {(r["split"], tuple(r["widths"])): r for r in g}
+        last, both, steps = [], [], []
+        for t in H_SPLITS:
+            score = lambda c: at[t, tuple(c[1])]["cv"][c[0]]
+            i, w = max(cost, key=score)
+            both.append(at[t, tuple(w)]["unseen"][i])
+            steps.append(MARKS[i])
+            i, w = max(cost[-len(H_SHAPES):], key=score)
+            last.append(at[t, tuple(w)]["unseen"][i])
+        tree = [ref[t]["tree"] for t in H_SPLITS]
+        diff, over = ([a - b for a, b in zip(both, xs)] for xs in (last, tree))
+        signs[p, z] = clear(diff), clear(over)
+        print(f"    MONK-{p}, {z}% flipped    {pm(tree):>13s} {pm([ref[t]['rules'] for t in H_SPLITS]):>13s} |"
+              f" {pm(last):>13s} | {pm(both):>13s} | {pm(diff):>13s} | {pm(over):>13s} | {median(steps)}")
+    print("    unseen % after each number of steps, " + ", ".join(map(str, MARKS)))
+    for (p, z, w), g in sorted(groups(by["H1"], "problem", "noise", "widths").items()):
+        print(f"      MONK-{p}, {z}% flipped, {str(list(w)):10s} "
+              + " ".join(f"{mse(r['unseen'][i] for r in g)[0]:5.1f}" for i in range(len(MARKS))))
+    verdict("H1 steps chosen by CV pay on noisy labels and cost nothing on clean ones",
+            sum(signs[p, 5][0] > 0 for p in (1, 2, 3)) >= 2 and all(d >= 0 for d, _ in signs.values()))
+    verdict("H1 rewrites with both chosen by CV beat the tree",
+            all(o > 0 for _, o in signs.values()),
+            f"clearly better on {sum(o > 0 for _, o in signs.values())} of 6,"
+            f" clearly worse on {sum(o < 0 for _, o in signs.values())}")
+
+    print(f"\n  H2. MONK-2's rule, 40 fresh random splits, {H_SECS} s a run: every move in whole runs")
+    better = []
+    for move in H_MOVES:
+        line, a_all, b_all = [], [], []
+        for w in ((8, 4, 4), (16, 8, 8)):
+            g = {(r["move"], r["seed"]): r for r in by["H2"] if tuple(r["widths"]) == w}
+            a, b = ([g[m, t] for t in range(40)] for m in ("plain", move))
+            a_all, b_all = a_all + a, b_all + b
+            line.append(f"{str(list(w)):10s} fits {fits(b):2d}/40, unseen {pm([r['unseen'] for r in b])}")
+        d = [y["unseen"] - x["unseen"] for x, y in zip(a_all, b_all)]
+        p = fisher(fits(a_all), 80, fits(b_all), 80)
+        print(f"    {move:12s} " + " | ".join(line)
+              + ("" if move == "plain" else f" | fits against plain p = {p:.4f}, unseen {pm(d)}"))
+        if move != "plain" and fits(b_all) > fits(a_all) and p < 0.01 and clear(d) >= 0:
+            better.append(move)
+    verdict("H2 pairs help MONK-2 on other training sets too", "pairs" in better,
+            f"moves that clearly help: {', '.join(better) or 'none'}")
+
+    print("\n  H3. Swaps in whole runs on Step 41's kind of task, student [32,16], 30 s a run")
+    diffs = []
+    for (n, w), g in groups(by["H3"], "inputs", "teacher").items():
+        m = {k: sorted(v, key=lambda r: r["seed"]) for k, v in groups(g, "move").items()}
+        d = [b["test"] - a["test"] for a, b in zip(m["plain"], m["swaps"])]
+        diffs += d
+        print(f"    {n:3d} inputs {str(list(w)):8s} " + " | ".join(
+            f"{k} {fits(v)}/{len(v)}, test {pm([r['test'] for r in v])}" for k, v in m.items())
+            + f" | swaps - plain {pm(d)}")
+    verdict("H3 swaps help in whole runs, though they failed Step 41's test on end states",
+            clear(diffs) > 0, pm(diffs))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Running and showing
 # ─────────────────────────────────────────────────────────────────────────────
 
 PARTS = {"A": (jobs_a, show_a), "B": (jobs_b, show_b), "C": (jobs_c, show_c),
          "CV": (jobs_cv, show_cv), "D": (jobs_d, show_d), "E": (jobs_e, show_e),
-         "F": (jobs_f, show_f), "G": (jobs_g, show_g)}
+         "F": (jobs_f, show_f), "G": (jobs_g, show_g), "H": (jobs_h, show_h)}
 UNTIMED_PROCESSES, TIMED_PROCESSES = 12, 10
 
 

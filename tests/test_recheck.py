@@ -161,6 +161,23 @@ class Measurements(unittest.TestCase):
         self.assertEqual(list(odd_tr), list(tr))
         self.assertTrue(all(y == r.first_values(x) % 2 for x, y in odd_te.items()))
 
+    def test_noisy_split_flips_training_labels_only(self):
+        for p, noise in ((1, 0), (2, 5), (3, 5)):
+            tr, te = r.h_split(p, noise, 1)
+            rule = load_monks(p)[1]
+            self.assertEqual((len(tr), len(te)), (r.H_ROWS[p], 432 - r.H_ROWS[p]))
+            self.assertEqual({**te, **tr}.keys(), rule.keys())
+            self.assertEqual(sum(rule[x] != y for x, y in tr.items()), round(len(tr) * noise / 100))
+            self.assertTrue(all(rule[x] == y for x, y in te.items()))
+
+    def test_a_run_looked_at_after_each_mark(self):
+        tr, te = r.h_split(3, 5, 2)
+        train, test = r.at_marks([8, 4], tr, 4, te)
+        self.assertEqual(train, sorted(train))
+        net, _ = r.rewrites(17, [8, 4], PackedData(tr), 4, steps=r.MARKS[3])
+        self.assertAlmostEqual(train[3], r.pct(net, PackedData(tr)), places=3)
+        self.assertAlmostEqual(test[3], r.pct(net, PackedData(te)), places=3)
+
     def test_fisher_against_a_known_table(self):
         self.assertAlmostEqual(r.fisher(1, 10, 11, 14), 0.002759456, places=8)
         self.assertEqual(r.fisher(5, 10, 5, 10), 1.0)
