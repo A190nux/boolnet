@@ -31,8 +31,8 @@ switched in for one run at a time by variant():
   no reuse        every hidden neuron has one possible reader (NoReuse).
 
 Parts A-G test the claims; their rules were committed before their first
-run. Part H tests what those runs turned up, again on fresh data and with
-its rules committed before its own first run.
+run. Parts H and I test what those runs turned up, again on fresh data and
+with their rules committed before their own first run.
 """
 
 import argparse
@@ -1711,12 +1711,95 @@ def show_h(rows):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# I. Depth, the first layer's width, or just the size? (after part C)
+# ─────────────────────────────────────────────────────────────────────────────
+
+I_SHAPES = ([32], [64], [8, 8], [16, 8], [32, 8], [8, 16], [8, 8, 8], [16, 8, 8], [32, 8, 8],
+            [8, 16, 16])
+I_SPLITS = range(40)
+I_SIZES = (40, 50, 60, 80, 100, 10 ** 6)            # weights after pruning, up to
+
+
+def i_shape(widths, t, start):
+    """MONK-2's rule on a fresh random split."""
+    tr, te = monk_split(200 + t)
+    pd, pu = PackedData(tr), PackedData(te)
+    net, row = rewrites(17, widths, pd, 1000 * (100 + t) + start, steps=C_STEPS)
+    row.update(claim="I1", split=t, start=start)
+    return [with_pruning(row, net, pd, pu)]
+
+
+def jobs_i():
+    return ([(i_shape, w, t, k) for w in I_SHAPES for t in I_SPLITS for k in range(2)]
+            + [(c_count, rule, w, s) for rule in COUNT_RULES for w in ([8, 8, 8], [32, 8, 8])
+               for s in range(30)]), []
+
+
+def show_i(rows):
+    by = groups(rows, "claim")
+    print(f"\n  I1. MONK-2's rule, 40 fresh random splits x 2 starts, {C_STEPS} steps, unseen %")
+    print(f"    {'':11s} {'fits':>6s} {'all runs':>13s} | exact fits only: {'as trained':>13s}"
+          f" {'pruned':>13s}  weights after pruning")
+    g = groups(by["I1"], "widths")
+    mean = {w: per_split(rs) for w, rs in g.items()}
+    for w, rs in g.items():
+        f = [r for r in rs if r["fit"]]
+        print(f"    {str(list(w)):11s} {fits(rs):3d}/{len(rs)} {pm(mean[w].values()):>13s} |"
+              f" {'':17s}{pm([r['unseen'] for r in f]):>13s} {pm([r['unseen pruned'] for r in f]):>13s}"
+              + (f"  {mse(r['pruned'] for r in f)[0]:.0f}" if f else ""))
+    def test(claim, pairs):
+        d = [split_diff(mean[a], mean[b]) for a, b in pairs]
+        verdict(claim, all(clear(x) > 0 for x in d), "; ".join(
+            f"{list(a)} - {list(b)} {pm(x)}" for (a, b), x in zip(pairs, d)))
+    test("I1 a narrow first layer generalizes better under the same upper layers",
+         [((8, 8), (32, 8)), ((8, 8, 8), (32, 8, 8))])
+    test("I2 depth helps at the same first-layer width", [((32, 8), (32,)), ((32, 8, 8), (32,))])
+
+    print("\n  I3. Exact fits by number of layers and weights left after pruning: unseen % (fits)")
+    exact = [r for r in by["I1"] if r["fit"]]
+    low = 0
+    for top in I_SIZES:
+        cells = []
+        for depth in (1, 2, 3):
+            f = [r["unseen pruned"] for r in exact
+                 if low < r["pruned"] <= top and len(r["widths"]) == depth]
+            cells.append(f"{pm(f) if len(f) > 1 else '—':>13s} ({len(f):3d})")
+        print(f"    {f'{low + 1}-{top}' if top < 10 ** 6 else f'over {low}':>9s} weights   "
+              + "   ".join(f"{d} layer{'s' if d > 1 else ''} {c}" for d, c in zip((1, 2, 3), cells)))
+        low = top
+    pick, diffs = {}, {w: [] for w in g}
+    for t, f in groups(exact, "split").items():
+        pick[t] = min(f, key=lambda r: (r["pruned"], sum(r["widths"]), r["start"]))
+    for w in g:
+        diffs[w] = [pick[t]["unseen pruned"] - mean[w][t] for t in sorted(pick)]
+    print(f"    the smallest exact fit of all {2 * len(I_SHAPES)} runs of a split:"
+          f" {pm([r['unseen pruned'] for r in pick.values()])} ({len(pick)} splits); minus the average run"
+          " of " + ", ".join(f"{list(w)} {pm(d)}" for w, d in diffs.items()))
+    verdict("I3 size alone picks a better network than any fixed shape",
+            all(clear(d) > 0 for d in diffs.values()))
+
+    print("\n  I4. The other counting rules, 30 splits, unseen %, by first-layer width")
+    other = [r for r in load("C") if r["claim"] == "C5"] + by["C5"]
+    wins = 0
+    for rule, h in groups(other, "rule").items():
+        s = {w: {r["seed"]: r for r in rs} for w, rs in groups(h, "widths").items()}
+        d = [s[8, 8, 8][k]["unseen"] - s[32, 8, 8][k]["unseen"] for k in range(30)]
+        wins += clear(d) > 0
+        print(f"    {rule:11s} " + " | ".join(
+            f"{list(w)} {fits(s[w].values()):2d}/30 fits {pm([r['unseen'] for r in s[w].values()])}"
+            for w in ((64,), (8, 8, 8), (16, 8, 8), (32, 8, 8))) + f" | 8 - 32: {pm(d)}")
+    verdict("I4 a narrow first layer helps on most other counting rules too", wins >= 3,
+            f"clear on {wins} of 5")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Running and showing
 # ─────────────────────────────────────────────────────────────────────────────
 
 PARTS = {"A": (jobs_a, show_a), "B": (jobs_b, show_b), "C": (jobs_c, show_c),
          "CV": (jobs_cv, show_cv), "D": (jobs_d, show_d), "E": (jobs_e, show_e),
-         "F": (jobs_f, show_f), "G": (jobs_g, show_g), "H": (jobs_h, show_h)}
+         "F": (jobs_f, show_f), "G": (jobs_g, show_g), "H": (jobs_h, show_h),
+         "I": (jobs_i, show_i)}
 UNTIMED_PROCESSES, TIMED_PROCESSES = 12, 10
 
 

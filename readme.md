@@ -137,7 +137,7 @@ Starting from `f = 0` (all weights zero), the learner:
 
 **Problems discovered (same as real NNs):**
 - **Greedy local minima**: a locally good step can trap the learner
-- **XOR/parity failure**: SOP with one OR-of-AND layer is equivalent to a single-layer perceptron — it provably cannot represent XOR
+- **XOR/parity failure**: SOP with one OR-of-AND layer is equivalent to a single-layer perceptron — it provably cannot represent XOR *(Step 43: the failure was real, but not for this reason. These terms can't read `¬x` yet. Once they can, in Step 5, one layer represents any Boolean function, XOR included.)*
 
 ---
 
@@ -247,6 +247,8 @@ Augmentation is applied:
 **Why one layer isn't enough:**
 
 A single AND-OR layer is equivalent to a single-layer perceptron. It can only represent **linearly separable** Boolean functions. XOR and parity are not linearly separable — they fundamentally require at least one hidden layer.
+
+*(Step 43: this is wrong. With Step 5's complements, one AND layer and the output OR can write down any truth table, with one neuron for every row that should be 1. XOR takes two neurons, and training finds them in 20 of 20 runs. A second layer can make a network smaller, but no function needs it.)*
 
 **The full architecture:**
 
@@ -1494,7 +1496,7 @@ total exact fits                       13/65                           38/65
   - The tightest shapes: 37‑mux at exactly `[32]` stops at 97.7%, though it can represent the task. More rows also slow it down: 32,000 rows cost 4× more per step than 8,000, and no run fits in the budget.
   - 128‑input teachers stop near 90% train and 83–86% test. *(Step 39: these runs were still improving when the time cap hit, and their teacher was also twice as large as the 64‑input one; with the same small teacher, 128 inputs are learned exactly.)*
 
-**D. Many inputs: dead starts.** The default initialization gives each neuron a literal with probability 0.05. Over 512 inputs that is about 51 literals per first‑layer AND, so the neuron is always 0, no neuron has a sensitivity, and rewrites have nothing to work on: one 512‑input run stayed at 52% train. With density `3/n` (about 3 literals per neuron) the network starts live, 11–21 neurons are scored per step instead of 1–6, and no run is stuck. Over 60 s it does not raise accuracy beyond that, though: 128–256 inputs reach 78–92% train either way.
+**D. Many inputs: dead starts.** The default initialization gives each neuron a literal with probability 0.05. Over 512 inputs that is about 26 literals per first‑layer AND *(corrected from 51 in Step 43)*, so the neuron is almost always 0, no neuron has a sensitivity, and rewrites have nothing to work on: one 512‑input run stayed at 52% train. With density `3/n` (about 3 literals per neuron) the network starts live, 11–21 neurons are scored per step instead of 1–6, and no run is stuck. Over 60 s it does not raise accuracy beyond that, though: 128–256 inputs reach 78–92% train either way.
 
 ```
 inputs   density   train (2 seeds)   test (2 seeds)   neurons scored per step
@@ -1658,7 +1660,7 @@ inputs  teacher    30 s   60 s  120 s  240 s  480 s    test    steps with no    
 |---|---|---|
 | Search plateau | Steps with no improving rewrite: 23–28% on the large teachers, *less* than on the easy ones (39–44%) | No |
 | Wrong rows that no single neuron decides | 0 in 14 of 16 runs; otherwise 3 of 213 and 26 of 528 errors | No |
-| One good term missing | Setting any first‑layer neuron to any of the teacher's own terms lowers the errors in 1 of 16 runs, by 1 | No: the answer is several coordinated changes away |
+| One good term missing | Setting any first‑layer neuron to any of the teacher's own terms lowers the errors in 1 of 16 runs, by 1 | No: the answer is several coordinated changes away *(Step 43: the test puts in half a rule, so it can't see that a whole one is missing. On 15 new stuck networks it helped none, while one whole rule of the teacher helped all 15.)* |
 | Dead start | No live neuron at initialization in 14 of 16 runs (default density 0.05) | Real, but the runs recover; see C |
 | Greedy climb misses good masks | Climbing from every single literal, not just from the empty and the current mask, finds a better rewrite in 12 of 16 states. It usually saves a few errors, but once took 94 errors to 0, and once 155 to 79 | Real; see C |
 | Too few rows | 16,000 rows instead of 4,000 at 128 inputs: train 92.8 → 92.4, test 88.3 → 92.0 | Limits *test*, not train: the train–test gap shrinks from 4.5 to 0.4 points |
@@ -2206,7 +2208,7 @@ Training
 Failure modes
   Dying ReLU                        Dead neuron (x ∧ ¬x) — fixed by init
   Local minimum / saddle point      Escaped via pair flips & restarts
-  XOR fails on 1 layer              Same — proven impossible
+  XOR fails on 1 layer              Doesn't fail: complements make it 2 ANDs (Step 43)
   Overfitting                       Same — λ × active weights penalty
 
 Generalization
