@@ -1551,7 +1551,8 @@ H_SPLITS = range(24)
 H_SECS = 8
 H_MOVES = {"plain": {}, "multi-start": {"multistart": True}, "swaps": {"swaps": "stuck"},
            "pairs": {"joint": "stuck"}, "weighted": {"weighted": "stuck"},
-           "masks": {"weighted": "stuck", "climb": "masks"}, "linked": {"linked": "stuck"}}
+           "masks": {"weighted": "stuck", "climb": "masks"}, "linked": {"linked": "stuck"},
+           "all three": {"weighted": "stuck", "linked": "stuck", "joint": "stuck"}}
 
 
 def h_split(p, noise, t):
@@ -1667,7 +1668,8 @@ def show_h(rows):
             f"clearly better on {sum(o > 0 for _, o in signs.values())} of 6,"
             f" clearly worse on {sum(o < 0 for _, o in signs.values())}")
 
-    print(f"\n  H2. MONK-2's rule, 40 fresh random splits, {H_SECS} s a run: every move in whole runs")
+    print(f"\n  H2. MONK-2's rule, 40 fresh random splits, {H_SECS} s a run: every move in whole runs"
+          " (all three: weighted, linked and pairs)")
     better = []
     for move in H_MOVES:
         line, a_all, b_all = [], [], []
