@@ -12,7 +12,7 @@ against a rule fixed before its first run.
     python3 recheck.py --try 6 B    run 6 of part B's jobs as a check, save nothing
 
 Every run becomes one JSON row in results/step43/<part>.jsonl, and every
-table is made from those rows. Parts B, E, F and H compare runs at equal time:
+table is made from those rows. Parts B, E, F, H and J compare runs at equal time:
 each job runs all its versions on one pinned core, and nothing else should
 run on the machine meanwhile.
 
@@ -31,7 +31,7 @@ switched in for one run at a time by variant():
   no reuse        every hidden neuron has one possible reader (NoReuse).
 
 Parts A-G test the claims; their rules were committed before their first
-run. Parts H and I test what those runs turned up, again on fresh data and
+run. Parts H, I and J test what those runs turned up, again on fresh data and
 with their rules committed before their own first run.
 """
 
@@ -1797,13 +1797,131 @@ def show_i(rows):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# J. Which way up a task is trained (after part E)
+# ─────────────────────────────────────────────────────────────────────────────
+
+J_SECS, J_SEEDS = 30, range(500, 508)
+J_TEACHERS = ("teacher 64 [32,16]", "teacher 128 [16,8]", "teacher 128 [32,16]",
+              "teacher 256 [16,8]", "teacher 256 [32,16]")
+J_OTHERS = ("complement 128 [32,16]", "37-mux, 8,000 rows", "two-layer 64")
+J_VERSIONS = {f"{layers}, {climb}{', either way' if both else ''}": (layers, climb, both)
+              for climb in ("plain", "weighted")
+              for layers, both in (("two layers", False), ("two layers", True), ("one layer", False))}
+J_MONK_SECS = 8
+
+
+def either_way(n, widths, train, test, seed, **opts):
+    """One run on the labels as they are and one on the flipped labels, each
+    with the steps or seconds given. The one with fewer training errors is
+    kept (a tie: as is). A net trained on flipped labels answers with the
+    complement of its output."""
+    runs = []
+    for way, a, b in (("as is", train, test), ("flipped", flipped(train), flipped(test))):
+        net, row = rewrites(n, widths, PackedData(a), seed, **opts)
+        runs.append((net, {**row, "kept": way, "test": pct(net, PackedData(b))}))
+    net, row = min(runs, key=lambda run: run[1]["errors"])
+    return net, {**row, "secs": round(sum(r["secs"] for _, r in runs), 3)}
+
+
+def how_it_answers(net, pd):
+    """After pruning a two-layer net: how many second-layer neurons the
+    output reads, and how many first-layer neurons those read as they are
+    and complemented."""
+    prune(net, pd)
+    m = net.layer_widths[0]
+    reads = [net.layers[1].reqs()[j] for j, w in enumerate(net.out_w) if w]
+    return {"top": len(reads), "read as is": sum(i < m for r in reads for i in r),
+            "read complemented": sum(i >= m for r in reads for i in r)}
+
+
+def j_run(n, widths, tr, te, seed, secs, climb, both):
+    """`secs` on the labels as they are, or half of it on each way up."""
+    opts = {"weighted": "stuck"} if climb == "weighted" else {}
+    if both:
+        net, row = either_way(n, widths, tr, te, seed, secs=secs / 2, **opts)
+        if row["fit"] and row["kept"] == "flipped" and len(widths) == 2:
+            row.update(how_it_answers(net, PackedData(flipped(tr))))
+        return row
+    net, row = rewrites(n, widths, PackedData(tr), seed, secs=secs, **opts)
+    return {**row, "test": pct(net, PackedData(te))}
+
+
+def j_task(name, seed):
+    spec, two, one = B_TASKS[name]
+    tr, te = make_task(spec, seed)
+    n = len(next(iter(tr)))
+    return [{"claim": "J1", "task": name, "version": v,
+             **j_run(n, two if layers == "two layers" else one, tr, te, seed, J_SECS, climb, both)}
+            for v, (layers, climb, both) in rotated(J_VERSIONS.items(), seed)]
+
+
+def j_monk(t):
+    tr, te = monk_split(300 + t)
+    return [{"claim": "J3", "climb": climb, "both": both,
+             **j_run(17, [16, 8, 8], tr, te, t, J_MONK_SECS, climb, both)}
+            for climb, both in rotated([(c, b) for c in ("plain", "weighted") for b in (False, True)], t)]
+
+
+def jobs_j():
+    return [], ([(j_task, name, s) for name in J_TEACHERS + J_OTHERS for s in J_SEEDS]
+                + [(j_monk, t) for t in range(40)])
+
+
+def show_j(rows):
+    by = groups(rows, "claim")
+    print(f"\n  J1. {J_SECS} s a run on the labels as they are, or {J_SECS / 2:.0f} s each way up and"
+          f" fewer training errors kept; {len(J_SEEDS)} seeds, fits and test %")
+    at = {(r["task"], r["version"], r["seed"]): r for r in by["J1"]}
+    pick = lambda task, v: [at[task, v, s] for s in J_SEEDS]
+    minus = lambda task, a, b: [x["test"] - y["test"] for x, y in zip(pick(task, a), pick(task, b))]
+    for climb in ("plain", "weighted"):
+        one_way, both, flat = (f"two layers, {climb}", f"two layers, {climb}, either way",
+                               f"one layer, {climb}")
+        print(f"    {climb} search")
+        gain, gap = {}, {}
+        for task in J_TEACHERS + J_OTHERS:
+            gain[task], gap[task] = minus(task, both, one_way), minus(task, both, flat)
+            cell = lambda v: f"{fits(pick(task, v))}/{len(J_SEEDS)} {pm([r['test'] for r in pick(task, v)]):>14s}"
+            print(f"      {task:23s} as is {cell(one_way)} | either way {cell(both)}, flipped kept"
+                  f" {sum(r['kept'] == 'flipped' for r in pick(task, both))}/{len(J_SEEDS)} | one layer"
+                  f" {cell(flat)} | either way minus as is {pm(gain[task]):>13s}, minus one layer"
+                  f" {pm(gap[task]):>13s}")
+        verdict(f"J1 training either way up helps two layers on the teacher tasks and costs nothing"
+                f" elsewhere, {climb} search",
+                sum(clear(gain[t]) > 0 for t in J_TEACHERS) >= 4
+                and all(clear(gain[t]) >= 0 for t in J_OTHERS),
+                f"clear on {sum(clear(gain[t]) > 0 for t in J_TEACHERS)} of {len(J_TEACHERS)}")
+        verdict(f"J2 and makes two layers as good as one there, {climb} search",
+                all(clear(gap[t]) >= 0 for t in J_TEACHERS),
+                f"clearly worse on {sum(clear(gap[t]) < 0 for t in J_TEACHERS)} of {len(J_TEACHERS)}")
+    f = [r for r in by["J1"] if "top" in r and r["task"] in J_TEACHERS]
+    if f:
+        print(f"    {len(f)} exact fits of teachers on flipped labels, after pruning: the output reads"
+              f" one second-layer neuron in {sum(r['top'] == 1 for r in f)}; first-layer neurons read"
+              f" complemented {sum(r['read complemented'] for r in f)}, as they are"
+              f" {sum(r['read as is'] for r in f)}")
+    print(f"\n  J3. MONK-2's rule, 40 fresh random splits, [16,8,8], {J_MONK_SECS} s, or"
+          f" {J_MONK_SECS / 2:.0f} s each way up")
+    ok = True
+    for climb in ("plain", "weighted"):
+        a, b = (sorted((r for r in by["J3"] if (r["climb"], r["both"]) == (climb, k)),
+                       key=lambda r: r["seed"]) for k in (False, True))
+        d, p = [y["test"] - x["test"] for x, y in zip(a, b)], fisher(fits(a), 40, fits(b), 40)
+        ok &= clear(d) >= 0 and (p >= 0.05 or fits(b) > fits(a))
+        print(f"    {climb:8s} as is {fits(a)}/40 fits, unseen {pm([r['test'] for r in a])} | either way"
+              f" {fits(b)}/40, {pm([r['test'] for r in b])} (flipped kept"
+              f" {sum(r['kept'] == 'flipped' for r in b)}) | difference {pm(d)}, fits p = {p:.2f}")
+    verdict("J3 it costs nothing on MONK-2", ok)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Running and showing
 # ─────────────────────────────────────────────────────────────────────────────
 
 PARTS = {"A": (jobs_a, show_a), "B": (jobs_b, show_b), "C": (jobs_c, show_c),
          "CV": (jobs_cv, show_cv), "D": (jobs_d, show_d), "E": (jobs_e, show_e),
          "F": (jobs_f, show_f), "G": (jobs_g, show_g), "H": (jobs_h, show_h),
-         "I": (jobs_i, show_i)}
+         "I": (jobs_i, show_i), "J": (jobs_j, show_j)}
 UNTIMED_PROCESSES, TIMED_PROCESSES = 12, 10
 
 

@@ -207,6 +207,28 @@ class Measurements(unittest.TestCase):
         self.assertAlmostEqual(train[3], r.pct(net, PackedData(tr)), places=3)
         self.assertAlmostEqual(test[3], r.pct(net, PackedData(te)), places=3)
 
+    def test_either_way_keeps_the_run_with_fewer_errors(self):
+        """And its accuracy is that of the kept net, with its answer turned
+        round if it was trained on flipped labels."""
+        kept = set()
+        for seed in range(12):
+            rng = random.Random(seed)
+            rules = [rng.sample(range(8), 2) for _ in range(4)]
+            data = [(x, int(any(x[i] and x[j] for i, j in rules))) for x in all_inputs(8)]
+            rng.shuffle(data)
+            tr, te = dict(data[:100]), dict(data[100:])
+            net, row = r.either_way(8, [6, 3], tr, te, seed, steps=20)
+            turned = int(row["kept"] == "flipped")
+            wrong = lambda data: sum((net(x) ^ turned) != y for x, y in data.items())
+            self.assertEqual(row["errors"], wrong(tr))
+            self.assertAlmostEqual(row["test"], 100 * (1 - wrong(te) / len(te)), places=3)
+            other, _ = r.rewrites(8, [6, 3], PackedData(tr if turned else r.flipped(tr)), seed,
+                                  steps=20)
+            loss = sum((other(x) ^ (1 - turned)) != y for x, y in tr.items())
+            self.assertTrue(row["errors"] < loss or (row["errors"] == loss and not turned))
+            kept.add(row["kept"])
+        self.assertEqual(kept, {"as is", "flipped"})
+
     def test_fisher_against_a_known_table(self):
         self.assertAlmostEqual(r.fisher(1, 10, 11, 14), 0.002759456, places=8)
         self.assertEqual(r.fisher(5, 10, 5, 10), 1.0)
