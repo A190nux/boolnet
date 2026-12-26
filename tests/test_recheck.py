@@ -15,6 +15,7 @@ import recheck as r
 import search
 import tasks
 from bool_net import PackedData, all_inputs
+from circuits import Circuit
 from datasets import load_monks
 
 
@@ -86,6 +87,30 @@ class Variants(unittest.TestCase):
             removed += len(was - now)
         self.assertAlmostEqual(removed / 1200, 0.5, delta=0.06)
 
+    def test_a_kick_on_a_full_network_ends(self):
+        """Where every neuron already reads x or not x for every input, no
+        literal can be added. Those flips are skipped, as in search._kick."""
+        class Limited(random.Random):
+            draws = 0
+
+            def randrange(self, *args):
+                self.draws += 1
+                if self.draws > 100_000:
+                    raise AssertionError("the kick never ends")
+                return super().randrange(*args)
+
+        for seed in range(40):
+            net = Circuit(4, r.ands([3, 2]))
+            for layer in net.layers:
+                m = layer.input_width // 2
+                layer.W = [[int(i < m)] * layer.output_width for i in range(2 * m)]
+            net.out_w = [1, 1]
+            full = len(r.set_weights(net))
+            self.assertEqual(full, 4 * 3 + 3 * 2 + 2)
+            r.removal_kick(1 + seed % 3)(net, Limited(seed), list(net.all_weight_ids()), 4)
+            self.assertFalse(net.has_contradiction())
+            self.assertLessEqual(len(r.set_weights(net)), full)
+
     def test_silent_removals_change_no_output(self):
         removals = 0
         for seed in range(100):
@@ -150,6 +175,10 @@ class Measurements(unittest.TestCase):
         for data in load_monks(2):
             for x, y in data.items():
                 self.assertEqual(int(r.first_values(x) == 2), y)
+
+    def test_parity_set_by_hand(self):
+        for n in (2, 3, 5):
+            self.assertTrue(r.a_parity_built(n)[0]["fit"])
 
     def test_mislabelled_rows(self):
         self.assertEqual([len(r.mislabelled(p)) for p in (1, 2, 3)], [0, 0, 6])

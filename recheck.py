@@ -103,8 +103,9 @@ def set_weights(net):
 
 def removal_kick(bits, silent_pd=None):
     """A kick whose flips remove a random set weight when `bits` random bits
-    are all 1, and otherwise add a random safe one. silent_pd: take out only
-    weights whose removal changes no output row there (none left: add)."""
+    are all 1, and otherwise add a random safe one (nothing left to add: that
+    flip is skipped). silent_pd: take out only weights whose removal changes
+    no output row there (none left: add)."""
     def kick(net, rng, wids, n, draw='lazy'):
         on = set_weights(net)
         taken = set(on)              # not to be added again within this kick
@@ -120,8 +121,10 @@ def removal_kick(bits, silent_pd=None):
                     if before is not None and net.forward_packed(silent_pd) != before:
                         net.flip_weight(w)
                         w = None
-            while w is None:
+            tried = set()
+            while w is None and len(tried) < len(wids):
                 w = wids[rng.randrange(len(wids))]
+                tried.add(w)
                 if w in taken or not net.is_safe_flip(w):
                     w = None
                 else:
@@ -404,10 +407,11 @@ def a_parity(n, seed):
 def a_parity_built(n):
     """The same layer set by hand: one neuron per odd row, reading all of it."""
     pd = PackedData({x: sum(x) % 2 for x in all_inputs(n)})
-    net = Circuit(n, ands([2 ** (n - 1)]), density=0)
-    for j, x in enumerate(x for x in all_inputs(n) if sum(x) % 2):
-        for i, v in enumerate(x):
-            net.flip_weight(('layer', 0, i if v else i + n, j))
+    odd = [x for x in all_inputs(n) if sum(x) % 2]
+    net = Circuit(n, ands([len(odd)]))
+    net.layers[0].W = ([[x[i] for x in odd] for i in range(n)]
+                       + [[1 - x[i] for x in odd] for i in range(n)])
+    net.out_w = [1] * len(odd)
     return [{"claim": "A2", "trainer": "by hand", "inputs": n, "widths": [2 ** (n - 1)],
              "fit": net.forward_packed(pd) == pd.y_mask}]
 
