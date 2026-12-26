@@ -1,0 +1,112 @@
+{"claim": "G", "task": "37-mux, one layer", "removals": 0, "seed": 400, "start": 201, "end": 557, "kicks": 169, "silent": 62, "added": 617, "removed": 59, "removals that matter": 0}
+{"claim": "G", "task": "37-mux, one layer", "removals": 0, "seed": 401, "start": 213, "end": 561, "kicks": 171, "silent": 56, "added": 627, "removed": 57, "removals that matter": 0}
+{"claim": "G", "task": "37-mux, one layer", "removals": 0, "seed": 402, "start": 204, "end": 571, "kicks": 184, "silent": 73, "added": 658, "removed": 78, "removals that matter": 0}
+{"claim": "G", "task": "37-mux, one layer", "removals": 0, "seed": 403, "start": 214, "end": 573, "kicks": 178, "silent": 58, "added": 654, "removed": 58, "removals that matter": 0}
+{"claim": "G", "task": "37-mux, one layer", "removals": 0, "seed": 404, "start": 205, "end": 529, "kicks": 174, "silent": 63, "added": 624, "removed": 72, "removals that matter": 0}
+{"claim": "G", "task": "37-mux, one layer", "removals": 0, "seed": 405, "start": 206, "end": 575, "kicks": 180, "silent": 66, "added": 659, "removed": 61, "removals that matter": 0}
+{"claim": "G", "task": "37-mux, one layer", "removals": 0, "seed": 406, "start": 192, "end": 501, "kicks": 158, "silent": 47, "added": 574, "removed": 58, "removals that matter": 0}
+{"claim": "G", "task": "37-mux, one layer", "removals": 0, "seed": 407, "start": 202, "end": 556, "kicks": 175, "silent": 67, "added": 638, "removed": 62, "removals that matter": 0}
+{"claim": "G", "task": "37-mux, one layer", "removals": 1, "seed": 400, "start": 201, "end": 218, "kicks": 208, "silent": 89, "added": 410, "removed": 422, "removals that matter": 118}
+{"claim": "G", "task": "37-mux, one layer", "removals": 1, "seed": 401, "start": 213, "end": 222, "kicks": 200, "silent": 68, "added": 398, "removed": 402, "removals that matter": 120}
+{"claim": "G", "task": "37-mux, one layer", "removals": 1, "seed": 402, "start": 204, "end": 219, "kicks": 209, "silent": 91, "added": 414, "removed": 422, "removals that matter": 114}
+{"claim": "G", "task": "37-mux, one layer", "removals": 1, "seed": 403, "start": 214, "end": 231, "kicks": 192, "silent": 72, "added": 379, "removed": 389, "removals that matter": 118}
+{"claim": "G", "task": "37-mux, one layer", "removals": 1, "seed": 404, "start": 205, "end": 194, "kicks": 212, "silent": 87, "added": 425, "removed": 423, "removals that matter": 101}
+{"claim": "G", "task": "37-mux, one layer", "removals": 1, "seed": 405, "start": 206, "end": 197, "kicks": 188, "silent": 49, "added": 355, "removed": 397, "removals that matter": 135}
+{"claim": "G", "task": "37-mux, one layer", "removals": 1, "seed": 406, "start": 192, "end": 222, "kicks": 180, "silent": 59, "added": 361, "removed": 359, "removals that matter": 118}
+{"claim": "G", "task": "37-mux, one layer", "removals": 1, "seed": 407, "start": 202, "end": 220, "kicks": 213, "silent": 95, "added": 441, "removed": 411, "removals that matter": 94}
+{"claim": "G", "task": "two-layer 64", "removals": 0, "seed": 400, "start": 277, "end": 490, "kicks": 249, "silent": 28, "added": 955, "removed": 41, "removals that matter": 0}
+{"claim": "G", "task": "two-layer 64", "removals": 0, "seed": 401, "start": 294, "end": 489, "kicks": 225, "silent": 11, "added": 867, "removed": 33, "removals that matter": 0}
+{"claim": "G", "task": "two-layer 64", "removals": 0, "seed": 402, "start": 272, "end": 594, "kicks": 239, "silent": 24, "added": 905, "removed": 51, "removals that matter": 0}
+{"claim": "G", "task": "two-layer 64", "removals": 0, "seed": 403, "start": 264, "end": 591, "kicks": 227, "silent": 15, "added": 878, "removed": 30, "removals that matter": 0}
+{"claim": "G", "task": "two-layer 64", "removals": 0, "seed": 404, "start": 280, "end": 684, "kicks": 259, "silent": 34, "added": 985, "removed": 51, "removals that matter": 0}
+{"claim": "G", "task": "two-layer 64", "removals": 0, "seed": 405, "start": 288, "end": 545, "kicks": 218, "silent": 13, "added": 838, "removed": 34, "removals that matter": 0}
+{"claim": "G", "task": "two-layer 64", "removals": 0, "seed": 406, "start": 264, "end": 435, "kicks": 233, "silent": 14, "added": 887, "removed": 45, "removals that matter": 0}
+{"claim": "G", "task": "two-layer 64", "removals": 0, "seed": 407, "start": 263, "end": 677, "kicks": 243, "silent": 28, "added": 920, "removed": 52, "removals that matter": 0}
+{"claim": "G", "task": "two-layer 64", "removals": 1, "seed": 400, "start": 277, "end": 222, "kicks": 352, "silent": 113, "added": 707, "removed": 701, "removals that matter": 180}
+{"claim": "G", "task": "two-layer 64", "removals": 1, "seed": 401, "start": 294, "end": 211, "kicks": 273, "silent": 35, "added": 549, "removed": 543, "removals that matter": 239}
+{"claim": "G", "task": "two-layer 64", "removals": 1, "seed": 402, "start": 272, "end": 190, "kicks": 394, "silent": 157, "added": 760, "removed": 816, "removals that matter": 192}
+{"claim": "G", "task": "two-layer 64", "removals": 1, "seed": 403, "start": 264, "end": 186, "kicks": 320, "silent": 68, "added": 629, "removed": 651, "removals that matter": 216}
+{"claim": "G", "task": "two-layer 64", "removals": 1, "seed": 404, "start": 280, "end": 191, "kicks": 238, "silent": 22, "added": 465, "removed": 487, "removals that matter": 226}
+{"claim": "G", "task": "two-layer 64", "removals": 1, "seed": 405, "start": 288, "end": 354, "kicks": 198, "silent": 9, "added": 394, "removed": 398, "removals that matter": 254}
+{"claim": "G", "task": "two-layer 64", "removals": 1, "seed": 406, "start": 264, "end": 208, "kicks": 249, "silent": 25, "added": 492, "removed": 504, "removals that matter": 232}
+{"claim": "G", "task": "two-layer 64", "removals": 1, "seed": 407, "start": 263, "end": 337, "kicks": 204, "silent": 15, "added": 421, "removed": 395, "removals that matter": 251}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 0, "seed": 400, "start": 443, "end": 797, "kicks": 277, "silent": 57, "added": 1057, "removed": 51, "removals that matter": 0}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 0, "seed": 401, "start": 483, "end": 911, "kicks": 328, "silent": 91, "added": 1243, "removed": 69, "removals that matter": 0}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 0, "seed": 402, "start": 415, "end": 769, "kicks": 269, "silent": 43, "added": 1038, "removed": 38, "removals that matter": 0}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 0, "seed": 403, "start": 421, "end": 657, "kicks": 350, "silent": 133, "added": 1362, "removed": 38, "removals that matter": 0}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 0, "seed": 404, "start": 447, "end": 940, "kicks": 405, "silent": 185, "added": 1552, "removed": 68, "removals that matter": 0}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 0, "seed": 405, "start": 449, "end": 732, "kicks": 290, "silent": 71, "added": 1114, "removed": 46, "removals that matter": 0}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 0, "seed": 406, "start": 447, "end": 672, "kicks": 316, "silent": 82, "added": 1212, "removed": 52, "removals that matter": 0}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 0, "seed": 407, "start": 453, "end": 1044, "kicks": 324, "silent": 99, "added": 1233, "removed": 63, "removals that matter": 0}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 1, "seed": 400, "start": 443, "end": 198, "kicks": 198, "silent": 32, "added": 376, "removed": 416, "removals that matter": 164}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 1, "seed": 401, "start": 483, "end": 225, "kicks": 297, "silent": 100, "added": 604, "removed": 584, "removals that matter": 104}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 1, "seed": 402, "start": 415, "end": 225, "kicks": 216, "silent": 27, "added": 429, "removed": 435, "removals that matter": 176}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 1, "seed": 403, "start": 421, "end": 217, "kicks": 285, "silent": 75, "added": 564, "removed": 576, "removals that matter": 147}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 1, "seed": 404, "start": 447, "end": 195, "kicks": 240, "silent": 61, "added": 469, "removed": 491, "removals that matter": 165}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 1, "seed": 405, "start": 449, "end": 237, "kicks": 277, "silent": 77, "added": 519, "removed": 589, "removals that matter": 165}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 1, "seed": 406, "start": 447, "end": 234, "kicks": 253, "silent": 55, "added": 507, "removed": 505, "removals that matter": 144}
+{"claim": "G", "task": "teacher 256 [32,16]", "removals": 1, "seed": 407, "start": 453, "end": 205, "kicks": 250, "silent": 55, "added": 509, "removed": 491, "removals that matter": 143}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 0, "seed": 400, "start": 263, "end": 472, "kicks": 305, "silent": 19, "added": 1165, "removed": 55, "removals that matter": 0}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 0, "seed": 401, "start": 269, "end": 594, "kicks": 328, "silent": 38, "added": 1244, "removed": 68, "removals that matter": 0}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 0, "seed": 402, "start": 226, "end": 469, "kicks": 336, "silent": 26, "added": 1287, "removed": 57, "removals that matter": 0}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 0, "seed": 403, "start": 244, "end": 476, "kicks": 315, "silent": 32, "added": 1203, "removed": 57, "removals that matter": 0}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 0, "seed": 404, "start": 245, "end": 563, "kicks": 354, "silent": 44, "added": 1339, "removed": 77, "removals that matter": 0}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 0, "seed": 405, "start": 262, "end": 330, "kicks": 256, "silent": 4, "added": 987, "removed": 37, "removals that matter": 0}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 0, "seed": 406, "start": 247, "end": 332, "kicks": 252, "silent": 6, "added": 983, "removed": 25, "removals that matter": 0}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 0, "seed": 407, "start": 245, "end": 308, "kicks": 256, "silent": 5, "added": 1003, "removed": 21, "removals that matter": 0}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 1, "seed": 400, "start": 263, "end": 130, "kicks": 291, "silent": 12, "added": 588, "removed": 576, "removals that matter": 312}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 1, "seed": 401, "start": 269, "end": 163, "kicks": 309, "silent": 28, "added": 624, "removed": 612, "removals that matter": 303}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 1, "seed": 402, "start": 226, "end": 129, "kicks": 346, "silent": 40, "added": 689, "removed": 695, "removals that matter": 303}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 1, "seed": 403, "start": 244, "end": 112, "kicks": 328, "silent": 44, "added": 648, "removed": 664, "removals that matter": 314}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 1, "seed": 404, "start": 245, "end": 189, "kicks": 338, "silent": 45, "added": 670, "removed": 682, "removals that matter": 314}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 1, "seed": 405, "start": 262, "end": 173, "kicks": 311, "silent": 20, "added": 608, "removed": 636, "removals that matter": 324}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 1, "seed": 406, "start": 247, "end": 134, "kicks": 288, "silent": 8, "added": 564, "removed": 588, "removals that matter": 319}
+{"claim": "G", "task": "teacher 128 [32,16]", "removals": 1, "seed": 407, "start": 245, "end": 136, "kicks": 333, "silent": 36, "added": 682, "removed": 650, "removals that matter": 283}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 0, "seed": 400, "start": 157, "end": 376, "kicks": 406, "silent": 36, "added": 1512, "removed": 112, "removals that matter": 0}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 0, "seed": 401, "start": 165, "end": 405, "kicks": 439, "silent": 20, "added": 1619, "removed": 137, "removals that matter": 0}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 0, "seed": 402, "start": 155, "end": 346, "kicks": 417, "silent": 16, "added": 1575, "removed": 93, "removals that matter": 0}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 0, "seed": 403, "start": 162, "end": 345, "kicks": 475, "silent": 37, "added": 1776, "removed": 124, "removals that matter": 0}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 0, "seed": 404, "start": 152, "end": 432, "kicks": 440, "silent": 27, "added": 1594, "removed": 166, "removals that matter": 0}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 0, "seed": 405, "start": 155, "end": 437, "kicks": 429, "silent": 15, "added": 1575, "removed": 141, "removals that matter": 0}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 0, "seed": 406, "start": 140, "end": 293, "kicks": 414, "silent": 14, "added": 1572, "removed": 84, "removals that matter": 0}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 0, "seed": 407, "start": 151, "end": 358, "kicks": 402, "silent": 16, "added": 1493, "removed": 115, "removals that matter": 0}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 1, "seed": 400, "start": 157, "end": 141, "kicks": 544, "silent": 83, "added": 1116, "removed": 1060, "removals that matter": 477}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 1, "seed": 401, "start": 165, "end": 134, "kicks": 462, "silent": 30, "added": 897, "removed": 951, "removals that matter": 528}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 1, "seed": 402, "start": 155, "end": 117, "kicks": 602, "silent": 104, "added": 1176, "removed": 1232, "removals that matter": 481}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 1, "seed": 403, "start": 162, "end": 107, "kicks": 590, "silent": 111, "added": 1163, "removed": 1197, "removals that matter": 481}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 1, "seed": 404, "start": 152, "end": 106, "kicks": 558, "silent": 85, "added": 1144, "removed": 1088, "removals that matter": 474}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 1, "seed": 405, "start": 155, "end": 120, "kicks": 493, "silent": 63, "added": 991, "removed": 981, "removals that matter": 490}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 1, "seed": 406, "start": 140, "end": 117, "kicks": 562, "silent": 86, "added": 1116, "removed": 1132, "removals that matter": 493}
+{"claim": "G", "task": "teacher 64 [32,16]", "removals": 1, "seed": 407, "start": 151, "end": 129, "kicks": 520, "silent": 62, "added": 1058, "removed": 1022, "removals that matter": 474}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 0, "seed": 400, "start": 45, "end": 194, "kicks": 1150, "silent": 139, "added": 3571, "removed": 1029, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 0, "seed": 401, "start": 54, "end": 123, "kicks": 1093, "silent": 125, "added": 3580, "removed": 792, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 0, "seed": 402, "start": 55, "end": 134, "kicks": 1109, "silent": 120, "added": 3627, "removed": 809, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 0, "seed": 403, "start": 57, "end": 172, "kicks": 1109, "silent": 154, "added": 3585, "removed": 851, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 0, "seed": 404, "start": 50, "end": 165, "kicks": 1191, "silent": 173, "added": 3853, "removed": 911, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 0, "seed": 405, "start": 57, "end": 173, "kicks": 1137, "silent": 153, "added": 3626, "removed": 922, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 0, "seed": 406, "start": 50, "end": 124, "kicks": 225, "silent": 28, "added": 770, "removed": 130, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 0, "seed": 407, "start": 52, "end": 128, "kicks": 1051, "silent": 113, "added": 3461, "removed": 743, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 1, "seed": 400, "start": 45, "end": 90, "kicks": 919, "silent": 254, "added": 1839, "removed": 1837, "removals that matter": 714}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 1, "seed": 401, "start": 54, "end": 97, "kicks": 1122, "silent": 161, "added": 2220, "removed": 2268, "removals that matter": 1072}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 1, "seed": 402, "start": 55, "end": 76, "kicks": 1177, "silent": 215, "added": 2348, "removed": 2360, "removals that matter": 1019}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 1, "seed": 403, "start": 57, "end": 64, "kicks": 1165, "silent": 181, "added": 2315, "removed": 2345, "removals that matter": 1093}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 1, "seed": 404, "start": 50, "end": 75, "kicks": 1143, "silent": 178, "added": 2391, "removed": 2181, "removals that matter": 973}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 1, "seed": 405, "start": 57, "end": 90, "kicks": 1131, "silent": 153, "added": 2208, "removed": 2316, "removals that matter": 1089}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 1, "seed": 406, "start": 50, "end": 78, "kicks": 1216, "silent": 287, "added": 2378, "removed": 2486, "removals that matter": 1035}
+{"claim": "G", "task": "MONK-2 [16,8,8]", "removals": 1, "seed": 407, "start": 52, "end": 68, "kicks": 1198, "silent": 265, "added": 2423, "removed": 2369, "removals that matter": 1006}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 0, "seed": 400, "start": 23, "end": 53, "kicks": 984, "silent": 85, "added": 3178, "removed": 758, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 0, "seed": 401, "start": 25, "end": 54, "kicks": 937, "silent": 64, "added": 3027, "removed": 721, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 0, "seed": 402, "start": 29, "end": 48, "kicks": 939, "silent": 60, "added": 2996, "removed": 760, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 0, "seed": 403, "start": 27, "end": 77, "kicks": 979, "silent": 39, "added": 3142, "removed": 774, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 0, "seed": 404, "start": 27, "end": 56, "kicks": 1015, "silent": 157, "added": 3202, "removed": 858, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 0, "seed": 405, "start": 27, "end": 50, "kicks": 984, "silent": 69, "added": 3152, "removed": 784, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 0, "seed": 406, "start": 20, "end": 55, "kicks": 993, "silent": 75, "added": 3154, "removed": 818, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 0, "seed": 407, "start": 27, "end": 64, "kicks": 934, "silent": 29, "added": 3051, "removed": 685, "removals that matter": 0}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 1, "seed": 400, "start": 23, "end": 45, "kicks": 1164, "silent": 292, "added": 2363, "removed": 2293, "removals that matter": 1037}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 1, "seed": 401, "start": 25, "end": 52, "kicks": 1242, "silent": 331, "added": 2463, "removed": 2505, "removals that matter": 1027}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 1, "seed": 402, "start": 29, "end": 46, "kicks": 1181, "silent": 314, "added": 2371, "removed": 2353, "removals that matter": 1023}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 1, "seed": 403, "start": 27, "end": 39, "kicks": 1207, "silent": 354, "added": 2416, "removed": 2412, "removals that matter": 992}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 1, "seed": 404, "start": 27, "end": 43, "kicks": 1186, "silent": 281, "added": 2426, "removed": 2318, "removals that matter": 1005}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 1, "seed": 405, "start": 27, "end": 50, "kicks": 1090, "silent": 225, "added": 2182, "removed": 2178, "removals that matter": 1085}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 1, "seed": 406, "start": 20, "end": 45, "kicks": 1125, "silent": 234, "added": 2212, "removed": 2288, "removals that matter": 1079}
+{"claim": "G", "task": "MONK-2 [8,4,4]", "removals": 1, "seed": 407, "start": 27, "end": 49, "kicks": 1095, "silent": 222, "added": 2227, "removed": 2153, "removals that matter": 1046}

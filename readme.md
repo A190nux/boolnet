@@ -13,13 +13,16 @@ The trainer uses these derivatives to propose flips and scores each candidate by
 
 That loss left open whether the network couldn't represent MONK‑2 or couldn't find it. A SAT solver settles this for a given shape: the weights become variables and the gates become clauses, so a solution is a working network and UNSAT is a proof that none exists. The answer was both. The 2‑layer [8,4] shape that cross‑validation chose in 9 of 10 seeds cannot compute MONK‑2. The 3‑layer [8,4,4] can, yet training in it reached only 87% train and 77% test.
 
-Where the shape can represent the rule, the gap is search, so the search changed. A neuron mask rewrite uses the exact per‑row derivatives to find the rows where one neuron decides the output, takes the value it should have there from the label, and replaces the neuron's whole input set with the one that matches best. On [8,4,4] this raises MONK‑2 test accuracy from 77.3% to 95.5%, above the tree's 86.6%. Nothing was chosen on test, but this is one fixed configuration rather than one chosen by cross‑validation, so 82.5% stays the comparable number.
+Where the shape can represent the rule, the gap is search, so the search changed. A neuron mask rewrite uses the exact per‑row derivatives to find the rows where one neuron decides the output, takes the value it should have there from the label, and replaces the neuron's whole input set with the one that matches best. On [8,4,4] this raises MONK‑2 test accuracy from 77.3% to 95.5%, above the tree's 86.6%. With the configuration chosen by cross‑validation, as above, rewrites beat the tree on all three problems and get 92.5% on MONK‑2 (Step 43).
+
+Step 43 tested the earlier conclusions again on fresh data. Most of the larger tasks used since Step 36 turn out to need only one layer. On MONK‑2, how well a network does on new rows depends mostly on how few weights it needs, and a narrow first layer finds small networks best: over 40 random training sets, `[8,16]` averages 97.5% of the unseen rows. On 40 others the tree averages 66.5%.
 
 **Key results**
 - **Exact backward pass:** 1.1–2.9× the cost of the one‑pass sweep in the sizes measured, and 11× faster than re‑simulation at width 32, depth 8 (Step 27).
-- **MONK's, 5‑fold CV, test accuracy over 10 seeds:** MONK‑1 98.1 ± 1.0 against the tree's 92.6; MONK‑2 82.5 ± 1.8 against 86.6; noisy MONK‑3 96.9 ± 0.5 against 89.8 (Step 25).
-- **Representability:** SAT proves that no [8,4] network computes MONK‑2, while an [8,4,4] one does (Step 34).
+- **MONK's, 5‑fold CV, test accuracy over 10 seeds:** mask rewrites get 99.7 ± 0.3 on MONK‑1, 92.5 ± 1.1 on MONK‑2 and 94.9 ± 0.7 on noisy MONK‑3 (Step 43), against the tree's 92.6, 86.6 and 89.8. The flip trainer gets 98.1 ± 1.0, 82.5 ± 1.8 and 96.9 ± 0.5 (Step 25).
+- **Representability:** SAT proves that no [8,4] network computes MONK‑2, while an [8,4,4] one does (Step 34), and so does an [8,8] one (Step 43).
 - **Search:** across six shapes that can represent MONK‑2, mask rewrites fit its training set exactly in 39 of 120 runs, against 0 of 120 for the flip trainer, and reach 92–96% test (Step 35).
+- **Generalization:** among exact fits of one MONK‑2 training set, the weights left after pruning and the accuracy on unseen rows correlate at −0.92. Small networks generalize, and a narrow first layer finds them most often (Step 43).
 
 ---
 
@@ -578,7 +581,7 @@ What this shows:
 - **MONK-3 is a genuine win.** At 96.6% ± 0.8, BoolNet beats both the tree (89.8%) and nearest neighbour (87.5%) by a margin well outside the error bar. Its ~95% training accuracy is what you'd hope for with 5% label noise: it mostly *declines to memorize* the 6 noisy rows that the tree and nearest neighbour fit exactly.
 - **MONK-1 is limited by the search, not the model.** Individual seeds reach 100% test accuracy, which is the exact concept, but training accuracy averages 93%. The search often fails to fit the training data at all, even though a small network that fits it perfectly exists. The tree's 92.6% is ahead of the mean.
 - **MONK-2 fails, like majority did.** BoolNet stays at the 67% you get from always predicting the common label and can't even fit the training data. "Exactly two of six" has no compact AND‑of‑ANDs form.
-- **Wider is worse and 6–8× slower.** `[12,6]` searches a bigger space and does no better than `[8,4]` on any problem.
+- **Wider is worse and 6–8× slower.** `[12,6]` searches a bigger space and does no better than `[8,4]` on any problem. *(Step 43: with Step 35's rewrites this turns around for MONK‑2. `[16,8,8]` fits its training set in 27 of 40 runs and `[8,4,4]` in 3, at no loss on unseen rows.)*
 
 **A fix along the way: `train()` now always returns its best state.** Previously, with λ=0, a run that never reached zero loss returned whatever state it ended in, often right after a random perturbation had made things worse. It now restores the lowest‑loss state it saw. A test pins this down by recording the loss at every step: the old code fails it (seed 2 ended at 18 errors after having reached 16). Runs that reach zero loss were never affected, so every convergence count in this README is unchanged. Re‑running Steps 13 and 15 changed a single cell, by 0.2 points.
 
@@ -877,7 +880,7 @@ What this shows:
 - **On noisy MONK‑3, capacity hurts.** Wide networks fit 97–98.5% of training rows, more than the ~95% that is clean, so they are memorizing noise, and test drops to 89–93%. The default `[8,4]` stays best (96.6%), and validation does prefer it.
 - **The escape budget helps MONK‑2 but not MONK‑3.** On MONK‑3, `max_stuck=50` costs about 2 points (96.6 → 94.7), plausibly for the same reason: more search, more noise fitted. Fitting harder is only good when the labels are clean.
 
-**Open:** more reliable model selection (k‑fold cross‑validation instead of one 25% holdout) is the obvious next step for MONK‑2. So is regularizing wide networks against noise (λ, or the Step 13 prune) for MONK‑3‑like data. Neither has been tested.
+**Open:** more reliable model selection (k‑fold cross‑validation instead of one 25% holdout) is the obvious next step for MONK‑2. So is regularizing wide networks against noise (λ, or the Step 13 prune) for MONK‑3‑like data. Neither has been tested. *(Step 43: pruning makes networks trained on noisy MONK‑3 worse, by 1.2–2.7 points.)*
 
 ---
 
@@ -912,7 +915,7 @@ chosen by CV:   MONK-1 [8,4] stuck50 ×8, [15] stuck50 ×2
 What this shows:
 
 - **CV ranks the configurations sensibly on all three problems.** On MONK‑1 and MONK‑3 it picks the test‑best configuration almost every time. On MONK‑2 it picks `[8,4] stuck50`, which is within about 1 point (one standard error) of the wide networks on test, so that is effectively a tie.
-- **MONK‑2's remaining gap is real, not a selection artifact.** With fresh training seeds the wide networks score 82.5–83.2% on test, not Step 24's 85.0%; part of that was seed luck. Even the best *fixed* configuration trails the decision tree by 3–4 points. "Exactly two of six" is a counting concept, the same weakness as majority (Step 15). The search can now *fit* it (Step 23), but generalizing it from 169 rows favors the tree's bias.
+- **MONK‑2's remaining gap is real, not a selection artifact.** With fresh training seeds the wide networks score 82.5–83.2% on test, not Step 24's 85.0%; part of that was seed luck. Even the best *fixed* configuration trails the decision tree by 3–4 points. "Exactly two of six" is a counting concept, the same weakness as majority (Step 15). The search can now *fit* it (Step 23), but generalizing it from 169 rows favors the tree's bias. *(Step 43: only on this split. 39% of the test rows are also training rows, which the tree has memorized, and this split suits the tree. On 40 random splits `[8,4] stuck50` gets 74.9% of the unseen rows and the tree 66.5%.)*
 - **Final standing on the MONK's problems**, with selection done properly: BoolNet beats the decision tree on **MONK‑1 (98.1 vs 92.6)** and **noisy MONK‑3 (96.9 vs 89.8)**, and trails it on **MONK‑2 (82.5 vs 86.6)**. It beats nearest neighbour on all three (83.8 / 72.2 / 87.5).
 
 
@@ -1275,7 +1278,7 @@ What this shows:
 - **The exact solution sits in a narrow basin.** With up to 4 random flips, training always gets back to a perfect training fit, and usually to the very same weights. At 8 flips it still succeeds 16 times in 20. At 16 flips it succeeds 5 times, at 32 never. Beyond about 16 of 486 weights, the solution is invisible to Boolean backprop.
 - **Fits near the exact solution generalize.** Of the 117 runs in B that fit the training set, 113 are exact on all 432 inputs. The other 4 (one at 4 flips, three at 8) miss 3–8 of the 263 unseen inputs. The rounded 100.0 for 4 flips hides that one run. The test points lost in Steps 26–32 come from training stalling at local optima with poor training fits, not from overfitting.
 
-**Conclusion.** For MONK‑2 the bottleneck is search, not architecture. A wide‑neck chain with a provably exact and bounded backward pass can hold the exact function, but the greedy flip search (with pair search and perturbation) only finds it from within about 8–16 flips. Better search is the next lever, for example restarts, annealing‑style acceptance of worse flips, or larger coordinated moves. A wider architecture is not.
+**Conclusion.** For MONK‑2 the bottleneck is search, not architecture. A wide‑neck chain with a provably exact and bounded backward pass can hold the exact function, but the greedy flip search (with pair search and perturbation) only finds it from within about 8–16 flips. Better search is the next lever, for example restarts, annealing‑style acceptance of worse flips, or larger coordinated moves. A wider architecture is not. *(Step 43: with the better search of Step 35, a wider one helps too: `[16,8,8]` fits MONK‑2 in 27 of 40 runs, `[8,4,4]` in 3.)*
 
 ---
 
@@ -1336,7 +1339,7 @@ The full 81‑row table, with solve times, is in section 20's output. In the six
 What this shows:
 
 - **For most of Step 32's shapes, the 3‑layer MONK‑2 gap is search.** Four of the six width‑4 shapes can represent MONK‑2 exactly, and training reached only 75–81% train in them. One cannot: the 2‑stage, 2‑bit chain at 308 weights. Its −2.7 is at least partly a hard capacity limit. The 2‑stage 4‑bit chain (340 weights) is undecided.
-- **The 2‑layer shared network used for MONK‑2 since Step 24 can't represent MONK‑2.** No [8,4] network fits it; [8,4,4] can. The 2‑layer MONK‑2 numbers in Steps 24–32 were capacity‑limited, while the 3‑layer ones were not.
+- **The 2‑layer shared network used for MONK‑2 since Step 24 can't represent MONK‑2.** No [8,4] network fits it; [8,4,4] can. The 2‑layer MONK‑2 numbers in Steps 24–32 were capacity‑limited, while the 3‑layer ones were not. *(Step 43: the second layer was too narrow, not the network too shallow. An `[8,8]` network with 46 weights computes MONK‑2 exactly.)*
 - **Neck width is not what limits representation.** One‑bit necks suffice at width 6 (2 stages), at width 4 with 3 stages, and with two AND layers per stage at width 4. In a 1‑bit solution, the bit is 1 for every first‑value pattern with ≤1 or ≥4 first values and for some of the 2s and 3s, a coarse flag that the next stage refines from the raw inputs, not a count. Two‑bit necks work at width 6, and at width 4 with 3 stages or k = 2. They fail only in the narrowest 2‑stage shape. So Step 32's gains from wider necks came from making the exact solution *easier to find*, not from making it possible: at 3 stages and width 4, the one‑bit chain (Step 30) can already represent MONK‑2.
 - **The smallest stage chain that can represent MONK‑2 has between 267 and 356 weights.** Everything up to 266 is proved impossible. The smallest solvable chain found has 356 weights (two stages, each two AND layers of width 4, and a 1‑bit neck). Six shapes in between are undecided. For comparison, the shared 3‑layer network has 372 weights, and the flat 15‑term DNF 525.
 
@@ -1406,10 +1409,10 @@ What this shows:
   - Neuron mask rewrites reach exact fits in 39 of 120 runs, where `train()` with the same budget reaches none.
   - Runs that don't fit still end at 98–99% train accuracy.
   - Test accuracy rises from 75–77% to 92–96% on every shape, including the shared [8,4,4] network, which goes from 77.3% to 95.5%.
-  - For comparison, Step 25's final MONK‑2 number (configuration chosen by 5‑fold CV) was 82.5%, and the decision tree's is 86.6%. Shared [8,4,4] has been a fixed case since Step 26, and the rewrite settings were tuned only on training fits of other seeds, so its 95.5% involves no selection on test. It is one fixed configuration, though, not the CV protocol of Step 25, and its shape was not chosen by any validation.
+  - For comparison, Step 25's final MONK‑2 number (configuration chosen by 5‑fold CV) was 82.5%, and the decision tree's is 86.6%. Shared [8,4,4] has been a fixed case since Step 26, and the rewrite settings were tuned only on training fits of other seeds, so its 95.5% involves no selection on test. It is one fixed configuration, though, not the CV protocol of Step 25, and its shape was not chosen by any validation. *(Step 43 runs Step 25's protocol with rewrites: 92.5 ± 1.1 on MONK‑2, against the tree's 86.6.)*
 - **Rewrites beat single‑flip searches because they make big, exact moves.** One rewrite can change many weights of a neuron at once, and its effect is known exactly from that neuron's sensitivity. That crosses plateaus that single flips have to wander. Tabu is second (10/120, 88–90% test), annealing last (1/120). Annealing's random proposals mostly land on silent flips, so it makes little progress in the budget, though it still beats `train()`'s test accuracy by 5–10 points.
 - **The diagnosis explains the old ceiling.** `train()` stopped on plateaus it could have walked across. Its neutral‑move option (Step 17) was off in these runs, and its pair search sees only one error row. The failures were not deep local optima.
-- **The shape matters less than the search.** With rewrites, chains bounded by k + 1 trace layers (Step 32) do as well as the shared network: 95–96% test for the width‑4, 4‑bit chains against 95.5%.
+- **The shape matters less than the search.** With rewrites, chains bounded by k + 1 trace layers (Step 32) do as well as the shared network: 95–96% test for the width‑4, 4‑bit chains against 95.5%. *(Step 43: among ordinary networks the shape matters a lot. Under the same search, `[8,16]` gets 97.5% of the unseen rows over 40 random training sets and `[32,8]` 86.0%.)*
 
 **Conclusion.** The searches that work here use exactly what Boolean networks offer: exact per‑row sensitivities. Rewriting a neuron's whole mask to match its sensitivity‑derived targets is the strongest of the three, and the network stays purely Boolean throughout.
 
@@ -1492,6 +1495,7 @@ total exact fits                       13/65                           38/65
 
 - **Rewrites scale far better than `train()`.** They fit 38 of 65 runs, against 13. Beyond 11‑mux and 20‑mux at its exact size, `train()` fits nothing. Rewrites learn 20‑mux exactly from 2,000 rows in about 12 s in every run, and they generalize perfectly (100% on 10,000 unseen rows). On 37‑mux, 3 of 5 runs fit 8,000 rows exactly, with 99.9% test, while `train()` reaches 65–80%.
 - **Test accuracy follows train accuracy closely.** Rewrite fits are exact rules, not memorized rows, on every task with a known answer.
+- *(Step 43: two readings of this table change. On 37‑mux the width helped, not the second layer: one layer of 64 fits 8 of 8 runs in a median of 14 s, `[64,32]` 6 of 8 in 55 s. And `train()`'s 59% on 128 inputs is what always answering the common label gets.)*
 - **The limits.**
   - The tightest shapes: 37‑mux at exactly `[32]` stops at 97.7%, though it can represent the task. More rows also slow it down: 32,000 rows cost 4× more per step than 8,000, and no run fits in the budget.
   - 128‑input teachers stop near 90% train and 83–86% test. *(Step 39: these runs were still improving when the time cap hit, and their teacher was also twice as large as the 64‑input one; with the same small teacher, 128 inputs are learned exactly.)*
@@ -1692,7 +1696,7 @@ live init + multi-start at rest.  +1.3 ± 1.8  (4 of 8)    +1.8 ± 1.1  (6 of 8)
 
 The defaults stay as they were: `multistart` is off, and the init density is unchanged.
 
-**Diagnosis.** Rewrites don't get stuck past 128 inputs. They make steady progress, in steps that get smaller as the function grows and slower as the inputs grow. The final states show no blind spot and no plateau; what remains is many small coordinated corrections. That leaves three levers:
+**Diagnosis.** Rewrites don't get stuck past 128 inputs. They make steady progress, in steps that get smaller as the function grows and slower as the inputs grow. The final states show no blind spot and no plateau; what remains is many small coordinated corrections. *(Step 43: what remains is mostly whole missing rules, and the second layer is what makes them hard to add. The same search on one layer of 32 neurons fits most of these tasks in seconds.)* That leaves three levers:
 1. **Faster steps.** More steps keep paying: between 240 s and 480 s the 256‑input large teacher still gained 3 points. Step 38 found little left to gain in Python.
 2. **Bigger moves.** Rewriting two or more neurons together, since no single change fixes much (Future Plans, item 5). *(Step 40 tried this for two neurons of one layer: it found almost nothing.)*
 3. **More rows,** for test accuracy on large functions. That makes sampling rows (item 6) more useful.
@@ -1750,7 +1754,7 @@ Pool 6 here has no budget limit. With the budget of 8 it finds the same single i
 - **The affordable version finds no two‑neuron improvement.** It passes on cost and fails on results: 0 of 16 against the 8 needed. Its one improvement (469 → 467) is a mask for a single neuron that the plain climb had missed.
 - **The small pool is part of the reason, but not most of it.** It covers only 6–34% of the pairs. With every sensitive neuron in the pool (every neuron whose flip changes the output on some row), 8 of 16 states improve, by 1–5 errors. In 7 of those 8 the best result again changes only one neuron. Even if those counted toward the 8 needed, the cost is far over the limit.
 - **Single rewrites had more left in them than pairs did.** Multi‑start climbs (Step 39) improve 15 of the 16 states, by 1–34 errors, changing one neuron each time. They match or beat the full pair search everywhere except one state (124 against 123). So 15 of these states are stuck only for the plain climb, not for single‑neuron rewrites.
-- **MONK‑2 gives nothing either way.** On shared [8,4,4], 3 of 8 runs of 30,000 steps fit. In the other 5, left with 1–5 errors, neither pairs (either pool) nor multi‑start improve anything.
+- **MONK‑2 gives nothing either way.** On shared [8,4,4], 3 of 8 runs of 30,000 steps fit. In the other 5, left with 1–5 errors, neither pairs (either pool) nor multi‑start improve anything. *(Step 43: that is only true of end states. Mid‑run, pairs improve 45% of the stuck states. They still don't help whole runs: at equal time on 40 other training sets they fit 27 with `[16,8,8]`, plain rewrites 34.)*
 
 **What this doesn't show.**
 - Not that useful pairs don't exist. The pair search uses the plain greedy climb, which the multi‑start column shows missing better masks, so it can miss good pairs too.
@@ -1818,7 +1822,7 @@ The plain step finds nothing in any of the 16. Costs are on node00 with NumPy sc
 - **Five states have nothing for any of these searches,** among them all four with 256 inputs and the small teacher. On seeds 0–3, the same task was where swaps gained most.
 
 **What this doesn't show.**
-- Nothing about training with swaps. The rule stopped the comparison before it ran, so whether many small, cheap gains add up over a run is untested. The code for it is in section 27 (parts B and C), with its seeds and rule fixed and its results unseen; it has only been smoke‑tested with 3‑second runs on other seeds.
+- Nothing about training with swaps. The rule stopped the comparison before it ran, so whether many small, cheap gains add up over a run is untested. The code for it is in section 27 (parts B and C), with its seeds and rule fixed and its results unseen; it has only been smoke‑tested with 3‑second runs on other seeds. *(Step 43 ran whole training runs with swaps, 30 s each on 32 fresh seeds: −0.4 ± 0.8 points against plain rewrites. Stopping here was right.)*
 - Not that swaps never help. They improve some states at a low cost, and 6 against 8 on 16 states is a narrow miss. The bar was set before the run and was not moved.
 - Nothing about drop and re‑climb in training. It was only measured on single steps.
 - The fresh states come from the same four tasks as Step 40, with one student shape and one row count.
@@ -1854,7 +1858,7 @@ replacement, a       s ∧ v ∧ y            s ∧ v ∧ ¬y         reading ¬
 
 **What `w` is, and what depends on it.**
 
-> **Provisional:** `w` is kept for now. Whether an integer scoring weight fits the project's Boolean rule is still an open question, so everything below that uses it is provisional too.
+> **Provisional:** `w` is kept for now. Whether an integer scoring weight fits the project's Boolean rule is still an open question, so everything below that uses it is provisional too. *(Step 43: networks can do without it. Random row masks with plain counts give 88 exact fits where `w` gives 93, of 256 runs, at 0.7 points less on test rows.)*
 
 In a stuck network few rows are wrongly 0 and many are rightly 0. The plain climb counts every row equally, so its first literals suit the large group and lose the small one. The *weighted climb* counts each row to be won `w` times, with `w` the whole‑number ratio between the two groups. It climbs on `w·|P ∧ a| − |N ∧ a|` (`P`: rows where `a` should be 1, `N`: where it should be 0), halves `w`, climbs on from there, and repeats down to `w = 1`, where the score is the true change in errors.
 
@@ -1937,7 +1941,7 @@ B2  two-layer 64 in [24,4]                              +0.93 ± 0.80       −1
 Seconds are means over the runs, up to the exact fit or the cap; for the rule list, the slowest seed.
 
 - **B1: linked pairs win, and the link gets credit beyond the climb.** They usually fit the training rows exactly within seconds where plain rewrites run out of time. On the complement‑reading teacher, though, the weighted climb alone generalizes just as well; it only takes longer.
-- **Winning B1 is not evidence for the network itself.** The rule list adds one AND rule at a time, and it gets 100% test on all three teacher tasks, as good as or better than every linked run. These are the kind of task used since Step 36. The teacher there is an OR of ANDs of ANDs, which is the same thing as a flat list of AND rules. So those steps measured how well the search finds rules, not what a second layer adds.
+- **Winning B1 is not evidence for the network itself.** The rule list adds one AND rule at a time, and it gets 100% test on all three teacher tasks, as good as or better than every linked run. These are the kind of task used since Step 36. The teacher there is an OR of ANDs of ANDs, which is the same thing as a flat list of AND rules. So those steps measured how well the search finds rules, not what a second layer adds. *(Step 43: one layer with the plain search is at least as good as two on every one of these teachers.)*
 - **B2: linked pairs don't win.** They are better than plain on 9 seeds and worse on 6, and the average gain is 1.2 standard errors. They do no better than the weighted climb alone, which has the higher average.
 - **On B2 the network itself does matter.** Every version, plain included, beats the rule list on all 16 seeds, by 16 points or more on average. The rule list fits 99.9% of the training rows with 112 rules and still gets only 80% of the test rows.
 - **Linked pairs run out of idle neurons.** On B2, 99% of their stuck steps found no idle first‑layer neuron, and none was left at the end of any run. That fits the idea that new terms use up neurons early that the task needs for something else, but this test doesn't prove it.
@@ -1946,10 +1950,309 @@ Seconds are means over the runs, up to the exact fit or the cap; for the rule li
 - Not that linked pairs do nothing on two‑layer tasks. With 16 seeds the result allows anything from slightly worse than plain to about 2.5 points better.
 - Not that the weighted climb wins B2. It is 2.4 ± 1.5 points above plain there, 1.6 standard errors, and that comparison wasn't planned.
 - Nothing about freeing neurons once they run out, or about linked pairs and the weighted climb switched on together. Neither was tried.
-- Nothing about training without `w`, about 3‑layer students, or about noisy labels. B2 is one task shape at one size.
+- Nothing about training without `w`, about 3‑layer students, or about noisy labels. B2 is one task shape at one size. *(Step 43 tried all three. On MONK‑2 in `[16,8,8]`, `w` and linked rewrites fit faster but get 3.5 and 7.5 points fewer unseen rows right. With 5% of the labels flipped, `w` learns 37–44% of the flipped rows and plain rewrites 2–11%.)*
 - Little about the best a rule learner could do. The rule list is a simple greedy one, used as a reference. A better one might do better on B2.
 
 **Conclusion.** Linked pairs stay in the code as an option of `rewrite_search` (`linked='stuck'`), and so does the weighted climb (`weighted='stuck'`). Both are off by default, and both are provisional, because they use `w`. With them off, runs are the same as before (a test compares them with commit `8ed535c`, from before this step). Linked pairs teach the network to learn rule lists quickly. Whether they help it do what a rule list can't is still open, and the limit they hit is idle neurons, so freeing neurons is the natural next thing to try. Later steps should be judged on tasks like the two‑layer one, since a rule list solves the teacher tasks.
+
+---
+
+### Step 43 — Looking back: every claim tested on fresh data
+
+After Step 42 I stopped building and looked back over the whole project: which conclusions hold, what was missed, and what the data points to next. That look back worked partly from small samples and from data that had been seen before. This step tests each of its claims on new seeds and new training sets, and tests what turned up along the way. The search itself doesn't change: new ideas are measured here, not added.
+
+`recheck.py` runs it all in eleven parts and saves one row per run in `results/step43/`. Every number below comes from those rows.
+
+```
+python3 recheck.py A G          run parts A and G again
+python3 recheck.py --show B     print part B's tables from its saved rows, no training
+```
+
+- **Rules first.** Each verdict follows a rule committed before the runs it judges: `52770ef` for the claims (parts A–G and CV), then `5ef7530`, `397effb`, `3344007` (H), `d96010d` (I) and `39ab35e` (J) for what the first runs turned up.
+- **"Clear"** means at least 2 standard errors, paired by seed or training set where possible, or p < 0.05 for counts of exact fits.
+- **"Unseen" rows** are test rows that are not training rows as well. On MONK‑2, 39% of the official test rows are training rows.
+- **"One layer"** means one AND layer and the output OR.
+- **One harness bug on the way** (`d706ccf`): a kick that removes literals never ended on a network with every literal set. It hung one run of part E, which I then ran again from the start. On 3,000 random networks that aren't full, the old and the fixed kick do exactly the same.
+
+**In short**
+
+- **Of the look back's 33 claims, 21 hold, 5 hold in part, 6 fail,** and one can't be told from this data. The tables below list all of them, and section 8 what it got wrong.
+- **Most tasks used since Step 36 don't need a second layer** (section 1). One AND layer does at least as well on 13 of 14, and 7–23 points better on the three teachers with 128 or 256 inputs that slowed two layers down most.
+- **Which way up a task is trained matters** (section 2). The teachers are hard for two layers mainly one way up. Training both ways in the same total time and keeping the better network fits 31 of 40 runs with `w` instead of 9.
+- **MONK‑2 is not lost to the tree** (section 3). Under Step 25's protocol rewrites get 92.5% and the tree 86.6%. Over 40 random training sets they get 91.7% of the unseen rows and the tree 66.5%.
+- **On MONK‑2 the small networks are the ones that generalize, and a narrow first layer finds them** (section 4). `[8,16]`, a shape no earlier step tried, gets 97.5% of the unseen rows.
+- **Fitting faster is not fitting better** (section 5). `w`, row masks and linked rewrites all fit MONK‑2 sooner in `[16,8,8]`, and get 3.5–7.5 points fewer unseen rows right.
+- **Networks can do without `w`** (section 6). Random row masks with plain counts fit about as often. Together with kicks that remove a literal half the time, they fit 89 of 160 runs on 40 new two‑layer tasks, against 48 with `w`.
+
+**Every claim and its verdict**
+
+*Earlier conclusions it questioned*
+
+| Steps | Claim of the look back | Verdict | Result |
+|---|---|---|---|
+| 36–42 | Most tasks don't need a second layer | **Holds** | One layer is at least as good on 13 of 14 |
+| 36–42 | The teachers are lists of 7–8 or 13–16 rules | **Holds,** but 12–16 | 192 teachers, no row differs |
+| 36, 39 | The slowdown past 128 inputs is mostly the shape | **Holds** | One layer: +9.8, +7.4 and +23.3 points |
+| 36 | On 37‑mux the width helped, not the depth | **Holds** | `[64]` fits 8 of 8 in 14 s, `[64,32]` 6 of 8 in 55 s |
+| 25 | On MONK‑2, network and tree tie on unseen rows | **Only on the official split** | −0.8 ± 2.1 there; +8.5 ± 1.8 over 40 random sets |
+| 35 | Rewrites beat the tree on MONK‑2 by more than the readme says | **Holds** | 91.7% against 66.5% over 40 random sets |
+| 16, 22, 33 | With rewrites, wider networks fit MONK‑2 more often at no loss | **Holds** | `[16,8,8]` 27 of 40, `[8,4,4]` 3 of 40 |
+| 2, 6 | One layer can learn XOR | **Holds** | 20 of 20 seeds, in a median of 12 steps |
+| 2, 6 | My rule also asked for parity of up to 6 bits, with the fewest neurons it needs | **Up to 3 bits** | 4 bits in 6 of 20 seeds, 5 and 6 bits never |
+| 39 | The test for a missing term couldn't see a missing rule | **Holds** | It helps 0 of 15 stuck networks, one whole rule all 15 |
+
+*Details it said were missed*
+
+| Steps | Claim | Verdict | Result |
+|---|---|---|---|
+| 13, 35 | Keeping the smallest of several exact fits helps on MONK‑2 | **Holds** | +2.2 ± 0.5 points |
+| 35 | Kicks mostly add literals | **Holds** | 80–96% of their flips, on all 7 tasks |
+| 35 | With 256 inputs, 23% of kicks change nothing | **No** | 30% |
+| 39–41 | Multi‑start, pairs and swaps treat one imbalance of the climb | **Not on MONK‑2** | Section 8 |
+| 35 | Rewrites always fit MONK‑1 | **Holds** | 160 of 160 runs |
+| 35 | Rewrites learn MONK‑3's wrong labels | **Holds** | 4.9 of 6 in `[16,8,8]` |
+| 36 | `train()` learned nothing at 128 inputs, and a live start doesn't help | **Holds** | 58.8% against 59.1% for always answering the common label; live start +2.9 ± 3.1 |
+| 36 | "51 literals" should be about 26 | **Holds** | 25.4 ± 0.2 |
+| 40, 41 | Moves judged on end states were rejected too early | **No** | They find more mid‑run, but don't help whole runs |
+| 42 | Weighted fits are less exact than plain ones | **No** | 99.96% against 99.94% |
+
+*What it said holds*
+
+| Steps | Claim | Verdict | Result |
+|---|---|---|---|
+| 26, 27 | The backward pass is exact | **Holds** | 0 of 300 random circuits differ from brute force |
+| 30 | An OR layer has an AND twin, and a layer read only positively folds away | **Holds** | 0 of 300 differ, each |
+| 38 | Lazy kicks draw from the same distribution | **Holds** | p = 0.77 over 200,000 kicks each |
+| 35 | Depth helps on MONK‑2 at equal training fit | **For the second layer** | Where both fit, `[32,8]` beats `[32]` by 5.4 ± 1.2 points; a third layer adds nothing clear |
+| 42 | Depth helps on the two‑layer task | **Holds** | 96.9% against 76.8% |
+
+*Its new ideas and guesses*
+
+| Claim | Verdict | Result |
+|---|---|---|
+| Row masks can replace `w` | **In networks, yes** | 88 fits against 93 of 256; up to 2.5 points less for rule lists |
+| Kicks that remove half the time help on two‑layer tasks | **Accuracy yes, fits not clearly** | +2.6 ± 0.6 points with `w`; 30 → 32 fits of 80 on new shapes |
+| … and hurt MONK‑2 | **No** | 40 of 60 fits against 44 |
+| … because they hit literals the network needs | **No** | Sparing those leaves 9 of 60 |
+| Both ideas together beat `w` with normal kicks on two‑layer tasks | **Holds** | 89 against 48 of 160 fits |
+| Depth helps on other counting rules too | **Holds** | Clear on 5 of 5 |
+| A task can be the wrong way up for training | **Holds** | Two layers on five teachers, with `w`: 9 of 40 fits as they are, 31 either way up |
+| Depth generalizes better because parts are reused | **Can't tell** | 2 of 160 runs without reuse fit |
+| Accepting only rewrites that remove 2 errors resists noise | **Narrowly not** | +1.6 ± 0.5 and +1.3 ± 0.7 points on noisy MONK‑3 |
+
+**1. Most tasks since Step 36 need no second layer (part B).** Plain rewrites, 60 s a run, 8 seeds, both shapes one after the other on the same core:
+
+```
+                                 two layers                  one layer
+task                          shape    fits  test %       shape  fits  test %       one − two
+11-mux, 256 rows              [16,8]   8/8    98.8        [16]   8/8    99.5       +0.7 ± 0.6
+20-mux, 2,000 rows            [32,16]  8/8   100.0        [32]   8/8    99.9       -0.1 ± 0.1
+20-mux, 8,000 rows            [32,16]  8/8   100.0        [32]   8/8   100.0        0.0 ± 0.0
+37-mux, 8,000 rows            [64,32]  3/8    99.3        [64]   8/8   100.0       +0.7 ± 0.3
+37-mux, 32,000 rows           [64,32]  2/8    98.4        [64]   7/8    99.4       +1.0 ± 0.8
+teacher 64 [16,8], 1,000 rows [32,16]  6/8    97.4        [32]   8/8    99.9       +2.6 ± 0.8
+teacher 64 [16,8]             [32,16]  6/8    99.8        [32]   8/8   100.0       +0.2 ± 0.2
+teacher 64 [32,16]            [32,16]  0/8    91.2        [32]   8/8   100.0       +8.8 ± 1.9
+teacher 128 [16,8]            [32,16]  5/8    98.5        [32]   8/8   100.0       +1.5 ± 0.9
+teacher 128 [32,16]           [32,16]  0/8    89.3        [32]   6/8    99.1       +9.8 ± 1.7
+teacher 256 [16,8]            [32,16]  0/8    92.0        [32]   7/8    99.3       +7.4 ± 2.7
+teacher 256 [32,16]           [32,16]  0/8    75.2        [32]   4/8    98.5      +23.3 ± 2.3
+complement 128 [32,16]        [32,16]  0/8    94.6        [64]   0/8    96.2       +1.6 ± 1.0
+two-layer 64                  [32,16]  2/8    96.9        [256]  0/8    76.8      -20.1 ± 2.5
+```
+
+- **The teachers are short rule lists.** In all 192 teachers that Steps 36–42 drew, the second layer reads the first only as it is, never complemented. By Step 30's theorem the two layers then fold into one: 7–8 rules for a `[16,8]` teacher, 12–16 for a `[32,16]` one. The folded lists agree with the teachers on all 960,000 rows checked.
+- **So "rewrites slow down past 128 inputs" (Steps 36 and 39) was mostly the shape being trained.** With two layers, a missing rule needs a first‑layer neuron, a second‑layer neuron and often the output to change together. With one layer it is one rewrite.
+- **Part of the difficulty is real.** With 256 inputs and the large teacher, one layer still fits only 4 of 8 runs. Neither shape fits the teacher that reads complements.
+- **The two‑layer task does need its second layer:** 96.9% against 76.8%.
+- **37‑mux (Step 36):** `[32]` against `[64,32]` changed width and depth together. Taken apart, with 120 s a run, `[32]` fits 1 of 8, `[32,16]` 0, `[64]` 8 in a median of 14 s, and `[64,32]` 6 in 55 s. The width helped, not the depth.
+
+**2. Which way up a task is trained matters (parts E and J).** The output is an OR, so 1 and 0 are not alike: a network lists the reasons to answer 1. Trained on flipped labels it lists the reasons to answer 0, and a NOT on the output, one more bit, turns its answer back. `[64,16]`, 16 s a run, 8 seeds, test % and exact fits:
+
+```
+                                 labels as they are              flipped       difference
+teacher 128 [32,16]   rule list    100.0 ± 0.0           67.8 ± 0.9           -32.2 ± 0.9
+                      plain         81.1 ± 1.0    0/8    90.3 ± 3.7    3/8     +9.2 ± 4.0
+                      with w        81.0 ± 1.3    0/8   100.0 ± 0.0    8/8    +18.9 ± 1.3
+complement 128        rule list     98.8 ± 0.4           67.1 ± 1.6           -31.7 ± 1.4
+                      plain         87.1 ± 2.6    0/8    95.1 ± 0.7    0/8     +8.0 ± 3.0
+                      with w        88.6 ± 3.8    0/8    98.2 ± 0.4    1/8     +9.6 ± 3.7
+two-layer 64          rule list     79.2 ± 1.3           71.5 ± 0.7            -7.7 ± 0.8
+                      plain         83.6 ± 3.7    1/8    72.7 ± 2.2    0/8    -10.9 ± 4.7
+                      with w        94.0 ± 2.9    4/8    77.5 ± 1.9    0/8    -16.5 ± 2.8
+20-mux, 2,000 rows    rule list     98.9 ± 0.4           99.2 ± 0.3            +0.3 ± 0.5
+                      plain         99.9 ± 0.1    8/8    99.9 ± 0.0    8/8      0.0 ± 0.0
+                      with w       100.0 ± 0.0    8/8   100.0 ± 0.0    8/8      0.0 ± 0.0
+```
+
+- **A two‑layer network learns the teachers better upside down, a rule list far worse.** All of a teacher's 0s have one reason: none of its rules fires. One second‑layer neuron can say that by reading the first‑layer neurons complemented, one for each rule. A missing rule is then one rewrite away, as in a one‑layer network.
+- **For the two‑layer task it is the other way round.** Neither way up suits every task, so it has to be chosen per task.
+
+The better way up can be found by trying both. In part J a run gets either 30 s on the labels as they are, or 15 s each way up, after which the network with fewer training errors is kept. 8 fresh seeds, exact fits and test %:
+
+```
+                          two layers,        two layers,        one layer,        either way minus
+                          as they are        either way         as they are    as they are     one layer
+plain search
+  teacher 64 [32,16]     0/8   93.1 ± 1.6   8/8  100.0 ± 0.0   8/8  100.0 ± 0.0     +6.9 ± 1.6     0.0 ± 0.0
+  teacher 128 [16,8]     1/8   98.0 ± 0.5   8/8  100.0 ± 0.0   8/8  100.0 ± 0.0     +2.0 ± 0.5     0.0 ± 0.0
+  teacher 128 [32,16]    0/8   79.6 ± 3.3   2/8   94.1 ± 2.1   6/8   99.2 ± 0.5    +14.5 ± 3.9    -5.1 ± 1.7
+  teacher 256 [16,8]     0/8   91.6 ± 1.1   6/8   98.2 ± 1.3   7/8   99.4 ± 0.6     +6.6 ± 1.7    -1.2 ± 1.2
+  teacher 256 [32,16]    0/8   79.0 ± 2.5   0/8   85.7 ± 2.8   2/8   96.2 ± 1.5     +6.8 ± 3.8   -10.5 ± 2.1
+  complement 128 [32,16] 0/8   92.2 ± 2.6   0/8   97.5 ± 0.5   0/8   97.0 ± 0.5     +5.3 ± 2.6    +0.5 ± 0.6
+  37-mux, 8,000 rows     2/8   97.6 ± 1.0   0/8   95.4 ± 1.6   5/8   99.5 ± 0.3     -2.1 ± 0.8    -4.1 ± 1.5
+  two-layer 64           3/8   92.6 ± 3.2   1/8   89.6 ± 3.2   0/8   77.1 ± 1.0     -3.0 ± 1.1   +12.5 ± 3.2
+with w
+  teacher 64 [32,16]     2/8   96.7 ± 1.3   8/8   99.9 ± 0.1   8/8  100.0 ± 0.0     +3.2 ± 1.3    -0.1 ± 0.1
+  teacher 128 [16,8]     6/8   99.5 ± 0.3   8/8  100.0 ± 0.0   8/8  100.0 ± 0.0     +0.4 ± 0.3     0.0 ± 0.0
+  teacher 128 [32,16]    0/8   80.5 ± 2.3   7/8   99.9 ± 0.1   8/8  100.0 ± 0.0    +19.5 ± 2.3    -0.1 ± 0.1
+  teacher 256 [16,8]     1/8   94.4 ± 1.7   7/8   99.8 ± 0.2   8/8  100.0 ± 0.0     +5.4 ± 1.7    -0.2 ± 0.2
+  teacher 256 [32,16]    0/8   80.7 ± 2.9   1/8   94.9 ± 1.8   4/8   98.7 ± 0.7    +14.2 ± 3.0    -3.7 ± 1.2
+  complement 128 [32,16] 0/8   95.4 ± 2.8   1/8   98.8 ± 0.2   0/8   98.2 ± 0.3     +3.4 ± 2.7    +0.6 ± 0.3
+  37-mux, 8,000 rows     7/8   99.9 ± 0.1   5/8   98.7 ± 0.7   5/8   98.7 ± 0.7     -1.2 ± 0.6     0.0 ± 0.5
+  two-layer 64           4/8   96.3 ± 2.1   3/8   92.6 ± 3.1   0/8   78.9 ± 0.9     -3.6 ± 2.4   +13.8 ± 3.1
+```
+
+- **On the teachers this closes most of the gap between two layers and one.** Over all five, two layers fit 31 of 40 runs instead of 9 with `w`, and 24 instead of 1 with the plain search. One layer fits 36 and 31. My rule asked for the gap to close on every teacher, and it doesn't: on the `[32,16]` teacher with 256 inputs two layers stay clearly behind with both searches, and with 128 inputs they do with the plain one.
+- **The networks do write down why a row is 0.** In the 51 exact fits of flipped teachers, the second layer reads 881 first‑layer neurons complemented and 33 as they are. In 33 of those networks the output reads a single second‑layer neuron.
+- **The time spent on the worse way up is lost.** 37‑mux and the two‑layer task lose 1–4 points, clearly so with the plain search. By my rule that makes it confirmed with `w` and not with the plain search. MONK‑2 loses nothing: +0.2 ± 0.7 points with the plain search, and no change at all with `w`.
+
+**3. MONK‑2 was not lost to the tree (parts C and CV).** 40 random training sets of 169 rows under MONK‑2's rule, tested on the other 263 rows:
+
+```
+                             unseen %        minus the tree     exact fits
+always the common label     67.7 ± 0.3         +1.2 ± 1.5
+decision tree               66.5 ± 1.4
+rule list                   59.3 ± 0.9         -7.1 ± 1.5
+train() [8,4], Step 25      74.9 ± 1.1         +8.5 ± 1.8
+rewrites [8,4,4]            87.4 ± 1.0        +20.9 ± 1.7          10/120
+rewrites [16,8,8]           91.7 ± 0.5        +25.3 ± 1.5         321/400
+```
+
+- **The official split happens to suit the tree.** It gets 77.9% of the unseen rows there, a value it reaches on only 4 of the 40 random sets. On average it does no better than always answering the common label.
+- **Step 25's network beats the tree on 31 of the 40 sets,** and rewrites in both shapes on all 40.
+
+Step 25's protocol on the official split: the configuration chosen by 5‑fold cross‑validation on the training set, 10 seeds, test accuracy in %:
+
+```
+                              MONK-1                    MONK-2                MONK-3 (noisy)
+                        official     unseen       official     unseen       official     unseen
+decision tree             92.6        89.6          86.6        77.9          89.8        87.7
+train(), as in Step 25  98.1 ± 1.0  97.3 ± 1.4    82.5 ± 1.8  77.1 ± 2.1    96.9 ± 0.5  96.5 ± 0.6
+rewrites, 4,000 steps   99.7 ± 0.3  99.5 ± 0.4    92.5 ± 1.1  89.0 ± 1.7    94.9 ± 0.7  94.2 ± 0.9
+  steps chosen as well  97.1 ± 1.2  96.6 ± 1.4    92.5 ± 1.1  89.0 ± 1.7    97.8 ± 0.6  97.5 ± 0.7
+```
+
+- **`train()` reproduces Step 25's table to the last digit,** every configuration included, so this is the same experiment. On unseen rows it ties with the tree on MONK‑2 (−0.8 ± 2.1).
+- **Rewrites under the same protocol beat the tree on all three problems.** MONK‑2's comparable number is now 92.5%, not 82.5%. The four candidate shapes were fixed before the run, but two of them come from earlier work that had seen this split's test rows.
+- **24 fresh training sets per problem have no such history, and say the same** (part H, shape chosen by cross‑validation): rewrites beat the tree by 11.0 ± 1.5 points on MONK‑1's rule, 17.5 ± 2.8 on MONK‑2's and, with 5% of the labels flipped, 2.3 ± 0.8 on MONK‑3's. On clean MONK‑3 they tie (−0.4 ± 0.4).
+
+**4. What generalizes is a small network, and a narrow first layer finds it (part I).** Part C had mixed up depth, the first layer's width and size. MONK‑2's rule again, 40 fresh training sets with 2 starts each, 12,000 steps:
+
+```
+                exact     unseen %,         exact fits after pruning:
+                fits      all runs          unseen %       weights
+[32]            16/80    76.9 ± 0.6        78.4 ± 1.1         98
+[64]            43/80    73.0 ± 0.7        73.5 ± 0.9        108
+[8,8]           47/80    95.6 ± 0.7        98.1 ± 0.3         47
+[16,8]          36/80    90.4 ± 0.6        93.4 ± 0.9         57
+[32,8]          47/80    86.0 ± 0.6        87.7 ± 0.7         69
+[8,16]          76/80    97.5 ± 0.3        98.0 ± 0.3         46
+[8,8,8]         46/80    95.2 ± 0.7        98.3 ± 0.3         46
+[16,8,8]        69/80    92.4 ± 0.8        94.5 ± 0.6         57
+[32,8,8]        62/80    84.7 ± 0.9        88.7 ± 1.0         69
+[8,16,16]       71/80    96.9 ± 0.6        98.2 ± 0.3         50
+```
+
+- **A narrow first layer helps** under the same upper layers: `[8,8]` beats `[32,8]` by 9.6 ± 0.8 points, and `[8,8,8]` beats `[32,8,8]` by 10.5 ± 1.2. The same is true for four of five other counting rules on these inputs, by 3 to 23 points. For the fifth, "at least two of six", every width does about equally well.
+- **The second layer helps on new rows, a third doesn't.** `[32,8]` beats `[32]` by 9.1 ± 0.8 points over all runs, and by 5.4 ± 1.2 on the 11 sets that both fit. A third layer of 8 changes `[8,8]` by −0.4 ± 0.8, `[16,8]` by +2.0 ± 0.8 and `[32,8]` by −1.3 ± 1.0. The gain on `[16,8]` comes from fitting more often (69 of 80 runs against 36): on the sets that both shapes fit, none of the three differences is clear.
+- **Size explains most of it.** Within one training set, the weights left after pruning and the accuracy on unseen rows go together closely (correlation −0.92 ± 0.01). Exact fits with up to 60 weights get 96–99% of the unseen rows at either depth. One layer needs at least 82 weights in every fit, and gets 73–78%.
+- **So keeping the smallest exact fit works better than any fixed shape:** 98.3 ± 0.3% over a set's 20 runs, clearly above the average run of all ten shapes.
+- **Narrow first, then wide, is the best single shape here:** `[8,16]` fits 76 of 80 runs and gets 97.5% of the unseen rows. It wins by fitting more often: on the sets that `[8,8]` fits too, the two are level (−0.2 ± 0.4). Most earlier shapes narrowed towards the output. `[8,4,4]`, narrow all the way, rarely fits at all (10 of 120 runs in part C).
+- **MONK‑2 doesn't need three layers.** Step 34 proved that `[8,4]` can't compute it. `[8,8]` can: 16 of its 47 fits are right on all 432 rows after pruning.
+
+**5. Fitting faster is not fitting better (part H).** Every move from Steps 39–42 in whole runs of 8 s, MONK‑2's rule, 40 fresh training sets:
+
+```
+                         [8,4,4]                               [16,8,8]
+              fits    unseen %     minus plain       fits    unseen %     minus plain
+plain         3/40   88.2 ± 1.0                     34/40   93.8 ± 0.8
+multi-start   1/40   85.6 ± 1.3    -2.6 ± 1.5       23/40   90.1 ± 1.1    -3.7 ± 1.1
+swaps         5/40   89.5 ± 0.9    +1.2 ± 1.2       30/40   92.1 ± 0.8    -1.7 ± 1.1
+pairs         3/40   89.8 ± 1.0    +1.6 ± 1.5       27/40   92.6 ± 0.8    -1.2 ± 1.0
+weighted (w)  9/40   89.1 ± 1.1    +0.9 ± 1.2       39/40   90.3 ± 1.2    -3.5 ± 1.2
+row masks     7/40   87.4 ± 1.3    -0.8 ± 1.4       40/40   90.0 ± 0.9    -3.8 ± 1.2
+linked        9/40   90.9 ± 1.0    +2.7 ± 1.4       40/40   86.3 ± 1.1    -7.5 ± 1.1
+```
+
+- **No move clearly helps** by the rule (more fits over both shapes at p < 0.01, and no clear loss on unseen rows).
+- **Linked rewrites fit every set in `[16,8,8]`, in a median of 1.1 s against 3.6 s, and get 7.5 points fewer unseen rows right.** `w` and the row masks do the same to a lesser degree. This isn't because they fit harder sets: where both versions fit the same set, linked is still 7.4 ± 1.2 points behind. In the narrow `[8,4,4]` there is no such loss.
+- **Steps 40 and 41 were right to leave pairs and swaps off.** Their reason holds only in part: both moves were judged on end states, where little is left to find. Mid‑run, pairs improve 45% of MONK‑2's stuck states and swaps 86–88% of those on the teacher and two‑layer tasks. But in whole runs neither helps. Swaps, for 30 s on 32 teacher tasks: −0.4 ± 0.8 points.
+- **On one training set it looked otherwise.** On the official split, with equal steps, pairs raised the fits in `[16,8,8]` from 27 to 40 of 40 and met their rule. That is one training set, and equal steps hide what a pair search costs.
+
+**6. The new ideas, measured (part E)**
+
+*Row masks instead of `w`.* Where few rows should be 1 and many should be 0, the many are ANDed with random row masks that each keep about half of them. One mask is dropped per stage, and every score is a plain count of rows.
+
+- **In networks they do `w`'s job:** 88 exact fits against 93 of 256 runs on ten tasks (p = 0.71), at 0.7 ± 0.3 points less on test rows.
+- **For rule lists they are a little weaker:** within 1.8 points of `w` on 8 of 9 tasks, but 2.5 points behind on the two‑layer one. My rule allowed 2.
+- **With linked rewrites added** it is 62 fits against 74 of 160 (p = 0.21), and the look back had 29 against 38 of 80. A small loss is likely there.
+
+*Kicks that remove a literal half the time.* Normal kicks add one in 80–96% of their flips (part G), so networks fill up. Exact fits, and the change in test points, 8 s a run, 16 seeds on the two‑layer tasks and 8 on the others (`4x6x2` is an OR of 4 neurons, each an AND of 6 complemented neurons with 2 literals each):
+
+```
+                            plain search             with w                  with row masks
+two-layer 4x6x2          1 → 7   +11.6 ± 2.3     5 → 8   +4.8 ± 2.1      2 → 7   +6.7 ± 1.7
+two-layer 3x4x2         13 → 16   +0.5 ± 0.3    15 → 15   0.0 ± 0.1     14 → 16  +0.1 ± 0.1
+two-layer 4x8x2          0 → 2   +13.4 ± 2.7     0 → 1   +9.0 ± 2.2      0 → 0   +6.2 ± 1.4
+two-layer 2x6x3         11 → 16   +3.3 ± 1.4    15 → 15  -0.7 ± 1.0     16 → 16   0.0 ± 0.0
+two-layer 6x6x2          0 → 0    +0.6 ± 0.2     0 → 0   +0.2 ± 0.2      0 → 0   +0.2 ± 0.2
+4x6x2, 128 inputs        0 → 1    +5.7 ± 1.9     0 → 1   +2.1 ± 0.9      0 → 0   +3.0 ± 1.5
+teacher 64 [16,8]        1 → 1    +0.8 ± 1.6     6 → 4   -0.4 ± 0.3      7 → 2   -0.6 ± 0.3
+teacher 256 [32,16]      2 → 2    -1.4 ± 4.2     4 → 4   +4.5 ± 1.9      4 → 4   +5.2 ± 2.4
+complement 128 [32,16]   0 → 0    +3.3 ± 1.5     0 → 0   +7.4 ± 3.1      0 → 0   +3.9 ± 1.5
+37-mux, 8,000 rows       1 → 0   -13.6 ± 0.9     0 → 0  -13.1 ± 0.8      0 → 0  -14.2 ± 1.0
+```
+
+- **They raise accuracy on two‑layer tasks,** by 5.9 ± 0.9 points with the plain search and 2.6 ± 0.6 with `w`. Exact fits on the five new two‑layer shapes don't rise clearly (30 → 32 of 80 with `w`), and that was my rule, so by it this isn't confirmed.
+- **They can't be a default:** 37‑mux loses 13–14 points.
+- **On MONK‑2 they cost nothing.** In `[16,8,8]` 40 of 60 runs fit against 44, with 92.1% of the unseen rows against 90.5%, in networks of 80 weights instead of 140.
+- **It is the disturbing removals that help.** Taking out only literals that change no training row leaves 9 fits of 60 on MONK‑2.
+- **Together with row masks,** on 40 new two‑layer tasks with four starts of 8 s each: 89 of 160 runs fit, against 48 with `w` and normal kicks (p < 0.0001). They solve 39 of the 40 tasks against 32, and 67 of the 89 fits are right on all 5,000 test rows, against 9 of 48.
+
+*Keeping the smallest of several exact fits.*
+
+- **On MONK‑2 it gains 2.2 ± 0.5 points:** over 40 random training sets with ten starts each, the average exact fit gets 94.5% of the unseen rows, the smallest one 96.8% and the best one 99.0%.
+- **With linked rewrites on two‑layer tasks it gains 0.4 ± 0.1.** On 11‑mux, the 64‑input teacher and the two‑layer tasks without linking, exact fits are already right on nearly every new row, so there is nothing to gain.
+
+**7. Noisy labels (parts C and H)**
+
+- **Rewrites learn wrong labels, given time.** On noisy MONK‑3 they learn 3.8–4.9 of the 6 wrong training labels in 4,000 steps and get 93.6–95.9% on the official test, below Step 25's 96.9%. The networks are at their best after 10–160 steps (97.5–98.0% of unseen rows on 24 fresh sets) and lose 3–4 points by step 4,000.
+- **Cross‑validation can't reliably say when to stop.** Choosing the number of steps along with the shape gains 2.6 ± 0.7 points on noisy MONK‑3 and loses 3.1 ± 1.3 on noisy MONK‑2, whose networks still improve at step 4,000.
+- **Pruning makes it worse,** by 1.2–2.7 points in all four cases.
+- **Accepting only rewrites that remove at least 2 errors** gains 1.6 ± 0.5 and 1.3 ± 0.7 points on noisy MONK‑3, and MONK‑2 keeps 2 of 3 and 24 of 27 fits. That misses my rule narrowly.
+- **On larger tasks plain rewrites resist noise and `w` doesn't.** With 5% of the labels flipped, plain rewrites learn 2–11% of the flipped rows and `w` 37–44%. In one layer that costs `w` 1.2–1.3 points on 20‑mux and the 64‑input teacher. In `[32,16]`, where plain rewrites are too slow to finish, `w` still ends 3.0 ± 1.4 ahead.
+
+**8. Where the look back was wrong**
+
+- **"Weighted fits are less exact than plain ones."** Where both fit the same task and seed (54 pairs), weighted runs get 99.96% and plain ones 99.94%. The look back had compared different tasks. It is linked rewrites whose fits are less exact: 98.8% on the 40 new two‑layer tasks, 5 of 74 without a single error.
+- **"Half removals hurt MONK‑2."** They don't (section 6), and the reason I guessed for it, that they hit literals the network needs, is wrong too.
+- **"Judging moves on end states cost us useful moves."** The moves do find more mid‑run, but they don't improve whole runs (section 5).
+- **"Multi‑start, pairs and swaps all treat one imbalance,"** that of few rows to switch on and many to keep off. That fits the teacher and two‑layer tasks, where the weighted climb succeeds in 137 of the 138 stuck states in which one of them does. On MONK‑2 one of them still succeeds in 96 of the 259 states where the weighted climb fails.
+- **"Depth generalizes better because upper layers reuse parts."** My test can't tell. Networks without reuse fit in only 2 of 160 runs, so there is nothing to compare at equal fit.
+- **"Nothing in the search resists noise."** True on MONK‑3, not on larger tasks (section 7).
+- **Step 2 was not wrong about XOR.** Its terms couldn't read complements yet, so the failure was real. Only its reason was wrong, and so were Step 6 and the closing table.
+- **One layer doesn't learn longer parities,** though my rule for the XOR claim expected it to. With the 2ⁿ⁻¹ neurons it needs, it learns 2 and 3 bits in 20 of 20 seeds, 4 bits in 6 of 20, and 5 or 6 bits never within 20,000 steps. With twice as many neurons, which I added after the first run, it learns 4 bits in all 20 seeds and 5 bits in 5. Weights set by hand compute parity exactly up to 8 bits, so what fails is the search, not the layer.
+- **Smaller numbers:** a `[32,16]` teacher has 12–16 rules, not 13–16. With 256 inputs 30% of the kicks change no row, not 23%. On noisy MONK‑3 `[16,8,8]` gets 95.0%, not 93.5%.
+
+**What this doesn't show**
+
+- **Nothing about other real data.** The MONK's problems share one domain of 432 rows, and the random training sets drawn from it overlap. The errors above are over those sets, so they understate how much a result could change on a different problem.
+- **Little about two‑layer tasks in general.** All of them here are one family: an OR of ANDs of complemented ANDs.
+- **Nothing that is independent of speed.** Parts B, E, F, H and J compare runs at equal time on this machine. A faster pair search, for example, could do better.
+- **Little about combinations.** Row masks with half removals were tried together, and row masks with linked rewrites. Training either way up was tried only with the plain and the weighted search.
+
+**Conclusion.** Since Step 36 most tasks measured how fast the search finds a list of rules, in networks with a layer those tasks don't need. Two kinds of task here do gain from a second layer. On the MONK‑2 family the search already fits most training sets, and accuracy on new rows goes with how small the network is. On the larger two‑layer tasks, finding an exact fit is still the hard part. No setting won everywhere: faster moves fit MONK‑2 sooner and generalize worse, half removals help two‑layer tasks and hurt 37‑mux, and the better way up differs by task.
 
 ---
 
@@ -2002,6 +2305,9 @@ Three more scaling dimensions worth separating out:
 | `datasets.py` | Loader for the MONK's problems (official splits, one‑hot encoded to 17 bits) |
 | `baselines.py` | Reference learners: majority label, Hamming nearest neighbour, ID3‑style decision tree, and a list of AND rules (Step 42; uses the provisional scoring weight `w`) |
 | `data/monks/` | MONK's problems as downloaded from the UCI ML Repository (CC BY 4.0) |
+| `recheck.py` | Step 43: tests earlier conclusions again on fresh data, each against a rule fixed before its run; row masks, kicks that remove literals and the other search variants measured there live in this file, not in the library |
+| `results/step43/` | Step 43's raw results, one JSON row per run; `python3 recheck.py --show B` prints part B's tables from them |
+| `tests/test_recheck.py` | Step 43: the search variants never leak into the library, row masks score by true counts, kicks that remove literals keep every neuron free of contradictions, flattened rule lists and pruning are exact, the statistics |
 | `tests/test_datasets_baselines.py` | Loader checked against the documented target concepts; baseline sanity tests |
 | `boolean_learner.py` / `.html` | Earlier single‑layer version |
 
@@ -2092,7 +2398,7 @@ Pair‑flip search and random perturbations provide escape routes from local min
 
 ### 3. XOR / parity failure ✅ Fixed, verified
 
-The network learns XOR (n=2) and parity (n=3) in two‑layer configurations. This is backed by actual numbers, not just an architecture argument: 30/30 random seeds converge to zero training loss on the documented benchmark settings, `train_with_restarts`, full truth table (see Step 12; supersedes Step 10's 20/20 at a smaller sample size). Before the Step 10 fix, this same claim was checked and found to only hold 2/10 times for parity — worth remembering as a reminder to verify "should work" claims empirically, not just architecturally.
+The network learns XOR (n=2) and parity (n=3) in two‑layer configurations. This is backed by actual numbers, not just an architecture argument: 30/30 random seeds converge to zero training loss on the documented benchmark settings, `train_with_restarts`, full truth table (see Step 12; supersedes Step 10's 20/20 at a smaller sample size). Before the Step 10 fix, this same claim was checked and found to only hold 2/10 times for parity — worth remembering as a reminder to verify "should work" claims empirically, not just architecturally. *(Step 43: one AND layer learns both as well, in 20 of 20 seeds each.)*
 
 Parity(n=4) with the small `[4,4]` architecture was an open question (is it representationally too small, or just under‑searched?) — resolved in Step 12: `[4,4]` is representationally sufficient. It has a lower per‑restart success rate than wider configs, but raising `train_with_restarts`' `n_restarts` from 10 to 20 was enough to reach 15/15 seeds converging.
 
@@ -2131,13 +2437,13 @@ Extend the final layer from a single OR gate to a vector of OR gates — one per
 
 ### 5. Simultaneous weight updates (batch flips) 🔶 Partly done (Step 35)
 
-*Partly done:* a neuron mask rewrite (Step 35) changes any number of one neuron's weights at once, scored by their exact combined effect, which is the caution below. Step 40 tried changing two neurons of one layer in one step, scored the same way. On 16 stuck states it found no two‑neuron improvement at an affordable cost, and one when it tried every pair, so it is off by default. Step 41 let one neuron's greedy climb swap literals; it was cheap (1.4 plain steps) but improved only 6 of 16 fresh stuck states, so it is off by default too. Step 42 rewrites an idle neuron together with one that reads it. That wins clearly on tasks a plain rule list also solves, and not on a two‑layer task it can't, so it is an option, off by default. Still open: freeing neurons when none is idle, and larger groups. Original note: Aggregate over several error rows and flip more than one beneficial weight per step. One caution carried over directly from Step 10: if several weights are flipped together, they need to be scored by their *combined* effect on true loss, not by summing individual single‑flip scores — two individually‑good flips aren't guaranteed to still be good together, for exactly the reason Step 10 exists.
+*Partly done:* a neuron mask rewrite (Step 35) changes any number of one neuron's weights at once, scored by their exact combined effect, which is the caution below. Step 40 tried changing two neurons of one layer in one step, scored the same way. On 16 stuck states it found no two‑neuron improvement at an affordable cost, and one when it tried every pair, so it is off by default. Step 41 let one neuron's greedy climb swap literals; it was cheap (1.4 plain steps) but improved only 6 of 16 fresh stuck states, so it is off by default too. Step 42 rewrites an idle neuron together with one that reads it. That wins clearly on tasks a plain rule list also solves, and not on a two‑layer task it can't, so it is an option, off by default. Still open: freeing neurons when none is idle, and larger groups. *(Step 43: pairs and swaps were also run in whole training runs, and neither helps.)* Original note: Aggregate over several error rows and flip more than one beneficial weight per step. One caution carried over directly from Step 10: if several weights are flipped together, they need to be scored by their *combined* effect on true loss, not by summing individual single‑flip scores — two individually‑good flips aren't guaranteed to still be good together, for exactly the reason Step 10 exists.
 
 ### 6. Stochastic minibatch training
 
 Use random subsets of error rows to compute derivative counts, improving scalability to larger datasets. Pairs naturally with idea #1 (bit‑packing) if the minibatch itself is represented as a bitmask.
 
-*Now relevant (Step 36):* a rewrite step's cost grows about linearly with rows past ~2,000 (5 → 31 ms from 2,000 to 32,000 rows), almost all of it in the mask search, and 37‑mux fits 8,000 rows but not 32,000 within 240 s. Scoring candidate literals on a sample of rows is the natural form here.
+*Now relevant (Step 36):* a rewrite step's cost grows about linearly with rows past ~2,000 (5 → 31 ms from 2,000 to 32,000 rows), almost all of it in the mask search, and 37‑mux fits 8,000 rows but not 32,000 within 240 s. *(Step 43: that was `[64,32]`. One layer of 64 fits the 32,000 rows in 7 of 8 runs of 60 s.)* Scoring candidate literals on a sample of rows is the natural form here.
 
 ### 7. A genuinely O(depth) exact backward pass ✅ Mostly done (Steps 26–27)
 

@@ -1,0 +1,256 @@
+{"widths": [32], "seed": 400, "fit": false, "steps": 11555, "secs": 120.009, "errors": 107, "train": 98.6625, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 98.38}
+{"widths": [64], "seed": 400, "fit": true, "steps": 1038, "secs": 9.504, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 400, "fit": false, "steps": 12870, "secs": 120.004, "errors": 9, "train": 99.8875, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 99.82}
+{"widths": [64, 32], "seed": 400, "fit": true, "steps": 3976, "secs": 29.74, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64], "seed": 401, "fit": true, "steps": 1360, "secs": 13.512, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 401, "fit": false, "steps": 14905, "secs": 120.004, "errors": 210, "train": 97.375, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 96.58}
+{"widths": [64, 32], "seed": 401, "fit": true, "steps": 7957, "secs": 55.096, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [32], "seed": 401, "fit": false, "steps": 10993, "secs": 120.002, "errors": 105, "train": 98.6875, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 98.42}
+{"widths": [32, 16], "seed": 402, "fit": false, "steps": 13385, "secs": 120.009, "errors": 115, "train": 98.5625, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 98.52}
+{"widths": [64, 32], "seed": 402, "fit": true, "steps": 14556, "secs": 94.75, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [32], "seed": 402, "fit": true, "steps": 7874, "secs": 78.56, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64], "seed": 402, "fit": true, "steps": 1423, "secs": 13.498, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64, 32], "seed": 403, "fit": false, "steps": 17817, "secs": 120.001, "errors": 2, "train": 99.975, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 99.94}
+{"widths": [32], "seed": 403, "fit": false, "steps": 11367, "secs": 120.002, "errors": 105, "train": 98.6875, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 98.26}
+{"widths": [64], "seed": 403, "fit": true, "steps": 1430, "secs": 14.295, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 403, "fit": false, "steps": 17641, "secs": 120.002, "errors": 98, "train": 98.775, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 98.38}
+{"widths": [32], "seed": 404, "fit": false, "steps": 11425, "secs": 120.011, "errors": 105, "train": 98.6875, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 98.38}
+{"widths": [64], "seed": 404, "fit": true, "steps": 1053, "secs": 9.329, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 404, "fit": false, "steps": 17588, "secs": 120.003, "errors": 307, "train": 96.1625, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 95.66}
+{"widths": [64, 32], "seed": 404, "fit": true, "steps": 5696, "secs": 40.664, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64], "seed": 405, "fit": true, "steps": 3926, "secs": 54.612, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 405, "fit": false, "steps": 17492, "secs": 120.007, "errors": 204, "train": 97.45, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 96.76}
+{"widths": [64, 32], "seed": 405, "fit": true, "steps": 7209, "secs": 45.572, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [32], "seed": 405, "fit": false, "steps": 11125, "secs": 120.002, "errors": 71, "train": 99.1125, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 98.4}
+{"widths": [32, 16], "seed": 406, "fit": false, "steps": 7884, "secs": 120.007, "errors": 298, "train": 96.275, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 95.26}
+{"widths": [64, 32], "seed": 406, "fit": false, "steps": 5931, "secs": 120.016, "errors": 2, "train": 99.975, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 99.86}
+{"widths": [32], "seed": 406, "fit": false, "steps": 5379, "secs": 120.024, "errors": 415, "train": 94.8125, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 93.98}
+{"widths": [64], "seed": 406, "fit": true, "steps": 1126, "secs": 29.276, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64, 32], "seed": 407, "fit": true, "steps": 3539, "secs": 61.341, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [32], "seed": 407, "fit": false, "steps": 4576, "secs": 120.004, "errors": 223, "train": 97.2125, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 97.0}
+{"widths": [64], "seed": 407, "fit": true, "steps": 842, "secs": 19.112, "errors": 0, "train": 100.0, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 407, "fit": false, "steps": 6815, "secs": 120.005, "errors": 484, "train": 93.95, "claim": "B3", "task": "37-mux, 8,000 rows", "test": 93.18}
+{"widths": [32, 16], "seed": 400, "fit": false, "steps": 5551, "secs": 60.006, "errors": 79, "train": 98.025, "claim": "B1", "task": "two-layer 64", "test": 97.58}
+{"widths": [256], "seed": 400, "fit": false, "steps": 1492, "secs": 60.055, "errors": 365, "train": 90.875, "claim": "B1", "task": "two-layer 64", "test": 79.7}
+{"widths": [256], "seed": 401, "fit": false, "steps": 1449, "secs": 60.036, "errors": 353, "train": 91.175, "claim": "B1", "task": "two-layer 64", "test": 79.88}
+{"widths": [32, 16], "seed": 401, "fit": true, "steps": 2776, "secs": 19.747, "errors": 0, "train": 100.0, "claim": "B1", "task": "two-layer 64", "test": 100.0}
+{"widths": [32, 16], "seed": 402, "fit": false, "steps": 8842, "secs": 60.003, "errors": 30, "train": 99.25, "claim": "B1", "task": "two-layer 64", "test": 98.82}
+{"widths": [256], "seed": 402, "fit": false, "steps": 1583, "secs": 60.053, "errors": 408, "train": 89.8, "claim": "B1", "task": "two-layer 64", "test": 77.54}
+{"widths": [256], "seed": 403, "fit": false, "steps": 1572, "secs": 60.012, "errors": 425, "train": 89.375, "claim": "B1", "task": "two-layer 64", "test": 75.0}
+{"widths": [32, 16], "seed": 403, "fit": true, "steps": 3734, "secs": 33.23, "errors": 0, "train": 100.0, "claim": "B1", "task": "two-layer 64", "test": 100.0}
+{"widths": [32, 16], "seed": 404, "fit": false, "steps": 5503, "secs": 60.003, "errors": 33, "train": 99.175, "claim": "B1", "task": "two-layer 64", "test": 98.7}
+{"widths": [256], "seed": 404, "fit": false, "steps": 1403, "secs": 60.022, "errors": 593, "train": 85.175, "claim": "B1", "task": "two-layer 64", "test": 69.12}
+{"widths": [256], "seed": 405, "fit": false, "steps": 1619, "secs": 60.01, "errors": 518, "train": 87.05, "claim": "B1", "task": "two-layer 64", "test": 76.32}
+{"widths": [32, 16], "seed": 405, "fit": false, "steps": 8897, "secs": 60.008, "errors": 38, "train": 99.05, "claim": "B1", "task": "two-layer 64", "test": 98.92}
+{"widths": [32, 16], "seed": 406, "fit": false, "steps": 7743, "secs": 60.005, "errors": 363, "train": 90.925, "claim": "B1", "task": "two-layer 64", "test": 86.94}
+{"widths": [256], "seed": 406, "fit": false, "steps": 2346, "secs": 60.005, "errors": 209, "train": 94.775, "claim": "B1", "task": "two-layer 64", "test": 81.48}
+{"widths": [256], "seed": 407, "fit": false, "steps": 3112, "secs": 60.024, "errors": 484, "train": 87.9, "claim": "B1", "task": "two-layer 64", "test": 75.14}
+{"widths": [32, 16], "seed": 407, "fit": false, "steps": 10354, "secs": 60.007, "errors": 127, "train": 96.825, "claim": "B1", "task": "two-layer 64", "test": 94.14}
+{"widths": [32, 16], "seed": 400, "fit": false, "steps": 9327, "secs": 60.006, "errors": 60, "train": 98.5, "claim": "B1", "task": "complement 128 [32,16]", "test": 97.24}
+{"widths": [64], "seed": 400, "fit": false, "steps": 11197, "secs": 60.003, "errors": 154, "train": 96.15, "claim": "B1", "task": "complement 128 [32,16]", "test": 95.74}
+{"widths": [64], "seed": 401, "fit": false, "steps": 13580, "secs": 60.0, "errors": 200, "train": 95.0, "claim": "B1", "task": "complement 128 [32,16]", "test": 95.4}
+{"widths": [32, 16], "seed": 401, "fit": false, "steps": 11753, "secs": 60.004, "errors": 138, "train": 96.55, "claim": "B1", "task": "complement 128 [32,16]", "test": 95.98}
+{"widths": [32, 16], "seed": 402, "fit": false, "steps": 7650, "secs": 60.012, "errors": 231, "train": 94.225, "claim": "B1", "task": "complement 128 [32,16]", "test": 94.36}
+{"widths": [64], "seed": 402, "fit": false, "steps": 4996, "secs": 60.004, "errors": 96, "train": 97.6, "claim": "B1", "task": "complement 128 [32,16]", "test": 97.1}
+{"widths": [64], "seed": 403, "fit": false, "steps": 4940, "secs": 60.006, "errors": 148, "train": 96.3, "claim": "B1", "task": "complement 128 [32,16]", "test": 96.06}
+{"widths": [32, 16], "seed": 403, "fit": false, "steps": 3823, "secs": 60.003, "errors": 258, "train": 93.55, "claim": "B1", "task": "complement 128 [32,16]", "test": 91.48}
+{"widths": [32, 16], "seed": 404, "fit": false, "steps": 4185, "secs": 60.01, "errors": 196, "train": 95.1, "claim": "B1", "task": "complement 128 [32,16]", "test": 93.86}
+{"widths": [64], "seed": 404, "fit": false, "steps": 4677, "secs": 60.011, "errors": 167, "train": 95.825, "claim": "B1", "task": "complement 128 [32,16]", "test": 94.96}
+{"widths": [64], "seed": 405, "fit": false, "steps": 11253, "secs": 60.002, "errors": 157, "train": 96.075, "claim": "B1", "task": "complement 128 [32,16]", "test": 95.74}
+{"widths": [32, 16], "seed": 405, "fit": false, "steps": 8300, "secs": 60.001, "errors": 132, "train": 96.7, "claim": "B1", "task": "complement 128 [32,16]", "test": 95.36}
+{"widths": [32, 16], "seed": 406, "fit": false, "steps": 11869, "secs": 60.003, "errors": 88, "train": 97.8, "claim": "B1", "task": "complement 128 [32,16]", "test": 97.08}
+{"widths": [64], "seed": 406, "fit": false, "steps": 11109, "secs": 60.006, "errors": 114, "train": 97.15, "claim": "B1", "task": "complement 128 [32,16]", "test": 96.76}
+{"widths": [64], "seed": 407, "fit": false, "steps": 3929, "secs": 60.017, "errors": 72, "train": 98.2, "claim": "B1", "task": "complement 128 [32,16]", "test": 97.84}
+{"widths": [32, 16], "seed": 407, "fit": false, "steps": 3502, "secs": 60.005, "errors": 255, "train": 93.625, "claim": "B1", "task": "complement 128 [32,16]", "test": 91.28}
+{"widths": [32, 16], "seed": 400, "fit": false, "steps": 5320, "secs": 60.004, "errors": 629, "train": 84.275, "claim": "B1", "task": "teacher 256 [32,16]", "test": 77.68}
+{"widths": [32], "seed": 400, "fit": true, "steps": 1871, "secs": 18.713, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 256 [32,16]", "test": 100.0}
+{"widths": [32], "seed": 401, "fit": false, "steps": 7869, "secs": 60.002, "errors": 102, "train": 97.45, "claim": "B1", "task": "teacher 256 [32,16]", "test": 97.18}
+{"widths": [32, 16], "seed": 401, "fit": false, "steps": 4501, "secs": 60.005, "errors": 793, "train": 80.175, "claim": "B1", "task": "teacher 256 [32,16]", "test": 68.74}
+{"widths": [32, 16], "seed": 402, "fit": false, "steps": 5101, "secs": 60.006, "errors": 736, "train": 81.6, "claim": "B1", "task": "teacher 256 [32,16]", "test": 71.14}
+{"widths": [32], "seed": 402, "fit": false, "steps": 7498, "secs": 60.011, "errors": 111, "train": 97.225, "claim": "B1", "task": "teacher 256 [32,16]", "test": 97.68}
+{"widths": [32], "seed": 403, "fit": false, "steps": 7568, "secs": 60.009, "errors": 113, "train": 97.175, "claim": "B1", "task": "teacher 256 [32,16]", "test": 97.14}
+{"widths": [32, 16], "seed": 403, "fit": false, "steps": 5290, "secs": 60.0, "errors": 601, "train": 84.975, "claim": "B1", "task": "teacher 256 [32,16]", "test": 79.92}
+{"widths": [32, 16], "seed": 404, "fit": false, "steps": 2986, "secs": 60.018, "errors": 956, "train": 76.1, "claim": "B1", "task": "teacher 256 [32,16]", "test": 68.74}
+{"widths": [32], "seed": 404, "fit": true, "steps": 2419, "secs": 52.368, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 256 [32,16]", "test": 100.0}
+{"widths": [32], "seed": 405, "fit": false, "steps": 1308, "secs": 60.005, "errors": 92, "train": 97.7, "claim": "B1", "task": "teacher 256 [32,16]", "test": 96.86}
+{"widths": [32, 16], "seed": 405, "fit": false, "steps": 2569, "secs": 60.016, "errors": 545, "train": 86.375, "claim": "B1", "task": "teacher 256 [32,16]", "test": 85.48}
+{"widths": [32, 16], "seed": 406, "fit": false, "steps": 3037, "secs": 60.005, "errors": 782, "train": 80.45, "claim": "B1", "task": "teacher 256 [32,16]", "test": 76.54}
+{"widths": [32], "seed": 406, "fit": true, "steps": 116, "secs": 3.608, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 256 [32,16]", "test": 99.98}
+{"widths": [32], "seed": 407, "fit": true, "steps": 113, "secs": 1.905, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 256 [32,16]", "test": 99.3}
+{"widths": [32, 16], "seed": 407, "fit": false, "steps": 5280, "secs": 60.008, "errors": 689, "train": 82.775, "claim": "B1", "task": "teacher 256 [32,16]", "test": 73.24}
+{"widths": [32, 16], "seed": 400, "fit": false, "steps": 9412, "secs": 60.0, "errors": 140, "train": 96.5, "claim": "B1", "task": "teacher 256 [16,8]", "test": 95.8}
+{"widths": [32], "seed": 400, "fit": false, "steps": 7708, "secs": 60.006, "errors": 182, "train": 95.45, "claim": "B1", "task": "teacher 256 [16,8]", "test": 94.66}
+{"widths": [32], "seed": 401, "fit": true, "steps": 1176, "secs": 5.022, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 256 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 401, "fit": false, "steps": 12942, "secs": 60.005, "errors": 93, "train": 97.675, "claim": "B1", "task": "teacher 256 [16,8]", "test": 97.96}
+{"widths": [32, 16], "seed": 402, "fit": false, "steps": 5806, "secs": 60.004, "errors": 221, "train": 94.475, "claim": "B1", "task": "teacher 256 [16,8]", "test": 93.74}
+{"widths": [32], "seed": 402, "fit": true, "steps": 10, "secs": 0.547, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 256 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 403, "fit": true, "steps": 9, "secs": 0.506, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 256 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 403, "fit": false, "steps": 5547, "secs": 60.002, "errors": 280, "train": 93.0, "claim": "B1", "task": "teacher 256 [16,8]", "test": 92.6}
+{"widths": [32, 16], "seed": 404, "fit": false, "steps": 15838, "secs": 60.0, "errors": 934, "train": 76.65, "claim": "B1", "task": "teacher 256 [16,8]", "test": 75.38}
+{"widths": [32], "seed": 404, "fit": true, "steps": 8, "secs": 0.161, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 256 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 405, "fit": true, "steps": 1207, "secs": 8.782, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 256 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 405, "fit": false, "steps": 11440, "secs": 60.005, "errors": 227, "train": 94.325, "claim": "B1", "task": "teacher 256 [16,8]", "test": 93.42}
+{"widths": [32, 16], "seed": 406, "fit": false, "steps": 12079, "secs": 60.001, "errors": 255, "train": 93.625, "claim": "B1", "task": "teacher 256 [16,8]", "test": 93.04}
+{"widths": [32], "seed": 406, "fit": true, "steps": 9, "secs": 0.186, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 256 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 407, "fit": true, "steps": 9, "secs": 0.182, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 256 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 407, "fit": false, "steps": 13432, "secs": 60.003, "errors": 207, "train": 94.825, "claim": "B1", "task": "teacher 256 [16,8]", "test": 93.66}
+{"widths": [32, 16], "seed": 400, "fit": false, "steps": 3661, "secs": 60.002, "errors": 358, "train": 91.05, "claim": "B1", "task": "teacher 128 [32,16]", "test": 88.24}
+{"widths": [32], "seed": 400, "fit": true, "steps": 192, "secs": 2.081, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [32,16]", "test": 100.0}
+{"widths": [32], "seed": 401, "fit": true, "steps": 1484, "secs": 7.527, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [32,16]", "test": 100.0}
+{"widths": [32, 16], "seed": 401, "fit": false, "steps": 6491, "secs": 60.002, "errors": 501, "train": 87.475, "claim": "B1", "task": "teacher 128 [32,16]", "test": 82.28}
+{"widths": [32, 16], "seed": 402, "fit": false, "steps": 4057, "secs": 60.011, "errors": 259, "train": 93.525, "claim": "B1", "task": "teacher 128 [32,16]", "test": 91.36}
+{"widths": [32], "seed": 402, "fit": false, "steps": 5020, "secs": 60.01, "errors": 112, "train": 97.2, "claim": "B1", "task": "teacher 128 [32,16]", "test": 96.42}
+{"widths": [32], "seed": 403, "fit": false, "steps": 3848, "secs": 60.018, "errors": 125, "train": 96.875, "claim": "B1", "task": "teacher 128 [32,16]", "test": 96.2}
+{"widths": [32, 16], "seed": 403, "fit": false, "steps": 3036, "secs": 60.016, "errors": 332, "train": 91.7, "claim": "B1", "task": "teacher 128 [32,16]", "test": 88.36}
+{"widths": [32, 16], "seed": 404, "fit": false, "steps": 3951, "secs": 60.002, "errors": 437, "train": 89.075, "claim": "B1", "task": "teacher 128 [32,16]", "test": 86.36}
+{"widths": [32], "seed": 404, "fit": true, "steps": 3264, "secs": 49.588, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [32,16]", "test": 100.0}
+{"widths": [32], "seed": 405, "fit": true, "steps": 465, "secs": 2.417, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [32,16]", "test": 100.0}
+{"widths": [32, 16], "seed": 405, "fit": false, "steps": 7728, "secs": 60.005, "errors": 158, "train": 96.05, "claim": "B1", "task": "teacher 128 [32,16]", "test": 95.44}
+{"widths": [32, 16], "seed": 406, "fit": false, "steps": 7640, "secs": 60.003, "errors": 330, "train": 91.75, "claim": "B1", "task": "teacher 128 [32,16]", "test": 87.62}
+{"widths": [32], "seed": 406, "fit": true, "steps": 407, "secs": 2.091, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [32,16]", "test": 100.0}
+{"widths": [32], "seed": 407, "fit": true, "steps": 1089, "secs": 6.151, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [32,16]", "test": 100.0}
+{"widths": [32, 16], "seed": 407, "fit": false, "steps": 6855, "secs": 60.009, "errors": 147, "train": 96.325, "claim": "B1", "task": "teacher 128 [32,16]", "test": 94.56}
+{"widths": [32, 16], "seed": 400, "fit": true, "steps": 10302, "secs": 27.321, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 400, "fit": true, "steps": 63, "secs": 0.083, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 401, "fit": true, "steps": 186, "secs": 0.436, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 401, "fit": true, "steps": 3527, "secs": 11.248, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 402, "fit": false, "steps": 7679, "secs": 60.008, "errors": 192, "train": 95.2, "claim": "B1", "task": "teacher 128 [16,8]", "test": 94.44}
+{"widths": [32], "seed": 402, "fit": true, "steps": 125, "secs": 0.681, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 403, "fit": true, "steps": 721, "secs": 2.204, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 403, "fit": true, "steps": 7737, "secs": 23.287, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 404, "fit": false, "steps": 12280, "secs": 60.004, "errors": 178, "train": 95.55, "claim": "B1", "task": "teacher 128 [16,8]", "test": 94.78}
+{"widths": [32], "seed": 404, "fit": true, "steps": 189, "secs": 0.397, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 405, "fit": true, "steps": 144, "secs": 0.329, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 405, "fit": false, "steps": 16600, "secs": 60.001, "errors": 27, "train": 99.325, "claim": "B1", "task": "teacher 128 [16,8]", "test": 98.4}
+{"widths": [32, 16], "seed": 406, "fit": true, "steps": 9276, "secs": 31.673, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 406, "fit": true, "steps": 153, "secs": 0.334, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 407, "fit": true, "steps": 121, "secs": 0.287, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 407, "fit": true, "steps": 11785, "secs": 42.82, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 128 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 400, "fit": false, "steps": 7940, "secs": 60.002, "errors": 400, "train": 90.0, "claim": "B1", "task": "teacher 64 [32,16]", "test": 85.1}
+{"widths": [32], "seed": 400, "fit": true, "steps": 1245, "secs": 4.706, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [32,16]", "test": 100.0}
+{"widths": [32], "seed": 401, "fit": true, "steps": 704, "secs": 2.627, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [32,16]", "test": 99.96}
+{"widths": [32, 16], "seed": 401, "fit": false, "steps": 10346, "secs": 60.001, "errors": 266, "train": 93.35, "claim": "B1", "task": "teacher 64 [32,16]", "test": 90.7}
+{"widths": [32, 16], "seed": 402, "fit": false, "steps": 4598, "secs": 60.015, "errors": 146, "train": 96.35, "claim": "B1", "task": "teacher 64 [32,16]", "test": 94.56}
+{"widths": [32], "seed": 402, "fit": true, "steps": 2652, "secs": 24.046, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [32,16]", "test": 100.0}
+{"widths": [32], "seed": 403, "fit": true, "steps": 725, "secs": 2.194, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [32,16]", "test": 100.0}
+{"widths": [32, 16], "seed": 403, "fit": false, "steps": 11691, "secs": 60.003, "errors": 55, "train": 98.625, "claim": "B1", "task": "teacher 64 [32,16]", "test": 97.64}
+{"widths": [32, 16], "seed": 404, "fit": false, "steps": 4181, "secs": 60.004, "errors": 476, "train": 88.1, "claim": "B1", "task": "teacher 64 [32,16]", "test": 85.1}
+{"widths": [32], "seed": 404, "fit": true, "steps": 441, "secs": 3.346, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [32,16]", "test": 100.0}
+{"widths": [32], "seed": 405, "fit": true, "steps": 936, "secs": 3.852, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [32,16]", "test": 100.0}
+{"widths": [32, 16], "seed": 405, "fit": false, "steps": 11103, "secs": 60.001, "errors": 245, "train": 93.875, "claim": "B1", "task": "teacher 64 [32,16]", "test": 90.72}
+{"widths": [32, 16], "seed": 406, "fit": false, "steps": 5909, "secs": 60.001, "errors": 35, "train": 99.125, "claim": "B1", "task": "teacher 64 [32,16]", "test": 98.22}
+{"widths": [32], "seed": 406, "fit": true, "steps": 300, "secs": 1.987, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [32,16]", "test": 100.0}
+{"widths": [32], "seed": 407, "fit": true, "steps": 1411, "secs": 5.602, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [32,16]", "test": 100.0}
+{"widths": [32, 16], "seed": 407, "fit": false, "steps": 9147, "secs": 60.002, "errors": 306, "train": 92.35, "claim": "B1", "task": "teacher 64 [32,16]", "test": 87.34}
+{"widths": [32, 16], "seed": 400, "fit": false, "steps": 11126, "secs": 60.001, "errors": 3, "train": 99.925, "claim": "B1", "task": "teacher 64 [16,8]", "test": 99.58}
+{"widths": [32], "seed": 400, "fit": true, "steps": 108, "secs": 0.328, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 401, "fit": true, "steps": 145, "secs": 0.212, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 401, "fit": true, "steps": 4693, "secs": 11.366, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 402, "fit": true, "steps": 6205, "secs": 13.197, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 402, "fit": true, "steps": 427, "secs": 0.831, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 403, "fit": true, "steps": 252, "secs": 0.39, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 403, "fit": true, "steps": 20849, "secs": 45.165, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 99.9}
+{"widths": [32, 16], "seed": 404, "fit": true, "steps": 2216, "secs": 5.069, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 404, "fit": true, "steps": 217, "secs": 0.33, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 405, "fit": true, "steps": 739, "secs": 1.682, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 405, "fit": true, "steps": 4400, "secs": 11.602, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 406, "fit": false, "steps": 20149, "secs": 60.001, "errors": 26, "train": 99.35, "claim": "B1", "task": "teacher 64 [16,8]", "test": 98.56}
+{"widths": [32], "seed": 406, "fit": true, "steps": 190, "secs": 0.237, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 100.0}
+{"widths": [32], "seed": 407, "fit": true, "steps": 252, "secs": 0.374, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 407, "fit": true, "steps": 1932, "secs": 5.845, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8]", "test": 100.0}
+{"widths": [32, 16], "seed": 400, "fit": true, "steps": 13564, "secs": 21.589, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 96.36}
+{"widths": [32], "seed": 400, "fit": true, "steps": 186, "secs": 0.188, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 100.0}
+{"widths": [32], "seed": 401, "fit": true, "steps": 163, "secs": 0.354, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 401, "fit": false, "steps": 15246, "secs": 60.001, "errors": 12, "train": 98.8, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 97.3}
+{"widths": [32, 16], "seed": 402, "fit": true, "steps": 6952, "secs": 10.098, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 100.0}
+{"widths": [32], "seed": 402, "fit": true, "steps": 114, "secs": 0.103, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 100.0}
+{"widths": [32], "seed": 403, "fit": true, "steps": 1143, "secs": 1.824, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 99.44}
+{"widths": [32, 16], "seed": 403, "fit": true, "steps": 20704, "secs": 47.193, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 92.9}
+{"widths": [32, 16], "seed": 404, "fit": true, "steps": 8468, "secs": 32.532, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 99.66}
+{"widths": [32], "seed": 404, "fit": true, "steps": 148, "secs": 0.341, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 100.0}
+{"widths": [32], "seed": 405, "fit": true, "steps": 623, "secs": 2.103, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 405, "fit": false, "steps": 14500, "secs": 60.003, "errors": 10, "train": 99.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 96.2}
+{"widths": [32, 16], "seed": 406, "fit": true, "steps": 11969, "secs": 21.898, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 96.8}
+{"widths": [32], "seed": 406, "fit": true, "steps": 167, "secs": 0.158, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 100.0}
+{"widths": [32], "seed": 407, "fit": true, "steps": 84, "secs": 0.06, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 407, "fit": true, "steps": 6122, "secs": 9.012, "errors": 0, "train": 100.0, "claim": "B1", "task": "teacher 64 [16,8], 1,000 rows", "test": 99.78}
+{"widths": [64, 32], "seed": 400, "fit": false, "steps": 1391, "secs": 60.008, "errors": 340, "train": 98.9375, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 98.74}
+{"widths": [64], "seed": 400, "fit": false, "steps": 951, "secs": 60.059, "errors": 1333, "train": 95.8344, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 95.44}
+{"widths": [64], "seed": 401, "fit": true, "steps": 1219, "secs": 31.153, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 100.0}
+{"widths": [64, 32], "seed": 401, "fit": false, "steps": 3253, "secs": 60.01, "errors": 453, "train": 98.5844, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 98.48}
+{"widths": [64, 32], "seed": 402, "fit": true, "steps": 2583, "secs": 46.08, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 100.0}
+{"widths": [64], "seed": 402, "fit": true, "steps": 969, "secs": 21.608, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 100.0}
+{"widths": [64], "seed": 403, "fit": true, "steps": 1228, "secs": 31.588, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 100.0}
+{"widths": [64, 32], "seed": 403, "fit": false, "steps": 2940, "secs": 60.016, "errors": 667, "train": 97.9156, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 98.04}
+{"widths": [64, 32], "seed": 404, "fit": false, "steps": 2706, "secs": 60.021, "errors": 607, "train": 98.1031, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 98.14}
+{"widths": [64], "seed": 404, "fit": true, "steps": 1209, "secs": 27.555, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 100.0}
+{"widths": [64], "seed": 405, "fit": true, "steps": 943, "secs": 57.943, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 100.0}
+{"widths": [64, 32], "seed": 405, "fit": false, "steps": 1056, "secs": 60.048, "errors": 1474, "train": 95.3937, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 95.36}
+{"widths": [64, 32], "seed": 406, "fit": false, "steps": 2698, "secs": 60.025, "errors": 454, "train": 98.5812, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 98.7}
+{"widths": [64], "seed": 406, "fit": true, "steps": 1774, "secs": 42.934, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 100.0}
+{"widths": [64], "seed": 407, "fit": true, "steps": 1600, "secs": 43.97, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 100.0}
+{"widths": [64, 32], "seed": 407, "fit": true, "steps": 2540, "secs": 55.288, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 32,000 rows", "test": 100.0}
+{"widths": [64, 32], "seed": 400, "fit": false, "steps": 2678, "secs": 60.006, "errors": 151, "train": 98.1125, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 97.98}
+{"widths": [64], "seed": 400, "fit": true, "steps": 1038, "secs": 27.41, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64], "seed": 401, "fit": true, "steps": 1360, "secs": 40.162, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64, 32], "seed": 401, "fit": false, "steps": 3071, "secs": 60.01, "errors": 26, "train": 99.675, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 99.68}
+{"widths": [64, 32], "seed": 402, "fit": false, "steps": 8817, "secs": 60.003, "errors": 113, "train": 98.5875, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 98.48}
+{"widths": [64], "seed": 402, "fit": true, "steps": 1423, "secs": 13.499, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64], "seed": 403, "fit": true, "steps": 1430, "secs": 14.266, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64, 32], "seed": 403, "fit": false, "steps": 9038, "secs": 60.005, "errors": 3, "train": 99.9625, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 99.94}
+{"widths": [64, 32], "seed": 404, "fit": true, "steps": 5696, "secs": 41.359, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64], "seed": 404, "fit": true, "steps": 1053, "secs": 9.348, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64], "seed": 405, "fit": true, "steps": 3926, "secs": 55.001, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64, 32], "seed": 405, "fit": true, "steps": 7209, "secs": 45.915, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64, 32], "seed": 406, "fit": false, "steps": 2877, "secs": 60.014, "errors": 100, "train": 98.75, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 98.2}
+{"widths": [64], "seed": 406, "fit": true, "steps": 1126, "secs": 22.691, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64], "seed": 407, "fit": true, "steps": 842, "secs": 7.442, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [64, 32], "seed": 407, "fit": true, "steps": 3539, "secs": 24.397, "errors": 0, "train": 100.0, "claim": "B1", "task": "37-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 400, "fit": true, "steps": 943, "secs": 7.902, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32], "seed": 400, "fit": true, "steps": 607, "secs": 5.643, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32], "seed": 401, "fit": true, "steps": 371, "secs": 1.006, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 401, "fit": true, "steps": 999, "secs": 2.686, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 402, "fit": true, "steps": 523, "secs": 4.396, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32], "seed": 402, "fit": true, "steps": 239, "secs": 1.728, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32], "seed": 403, "fit": true, "steps": 363, "secs": 0.96, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 403, "fit": true, "steps": 1089, "secs": 3.502, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 404, "fit": true, "steps": 596, "secs": 1.629, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32], "seed": 404, "fit": true, "steps": 333, "secs": 0.928, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32], "seed": 405, "fit": true, "steps": 258, "secs": 1.829, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 405, "fit": true, "steps": 508, "secs": 3.716, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 406, "fit": true, "steps": 1152, "secs": 2.854, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32], "seed": 406, "fit": true, "steps": 281, "secs": 0.729, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32], "seed": 407, "fit": true, "steps": 450, "secs": 1.432, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 407, "fit": true, "steps": 990, "secs": 2.75, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 8,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 400, "fit": true, "steps": 2009, "secs": 3.612, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 100.0}
+{"widths": [32], "seed": 400, "fit": true, "steps": 404, "secs": 0.96, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 99.36}
+{"widths": [32], "seed": 401, "fit": true, "steps": 789, "secs": 3.811, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 401, "fit": true, "steps": 787, "secs": 4.339, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 99.96}
+{"widths": [32, 16], "seed": 402, "fit": true, "steps": 620, "secs": 1.238, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 100.0}
+{"widths": [32], "seed": 402, "fit": true, "steps": 400, "secs": 0.747, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 100.0}
+{"widths": [32], "seed": 403, "fit": true, "steps": 268, "secs": 1.174, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 403, "fit": true, "steps": 678, "secs": 3.3, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 404, "fit": true, "steps": 1154, "secs": 2.099, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 100.0}
+{"widths": [32], "seed": 404, "fit": true, "steps": 373, "secs": 0.644, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 99.88}
+{"widths": [32], "seed": 405, "fit": true, "steps": 942, "secs": 2.275, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 405, "fit": true, "steps": 1629, "secs": 3.68, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 406, "fit": true, "steps": 1216, "secs": 2.057, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 100.0}
+{"widths": [32], "seed": 406, "fit": true, "steps": 366, "secs": 0.779, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 100.0}
+{"widths": [32], "seed": 407, "fit": true, "steps": 356, "secs": 1.55, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 100.0}
+{"widths": [32, 16], "seed": 407, "fit": true, "steps": 1122, "secs": 4.63, "errors": 0, "train": 100.0, "claim": "B1", "task": "20-mux, 2,000 rows", "test": 100.0}
+{"widths": [16, 8], "seed": 400, "fit": true, "steps": 192, "secs": 0.094, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 100.0}
+{"widths": [16], "seed": 400, "fit": true, "steps": 240, "secs": 0.102, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 98.8839}
+{"widths": [16], "seed": 401, "fit": true, "steps": 140, "secs": 0.059, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 99.1071}
+{"widths": [16, 8], "seed": 401, "fit": true, "steps": 348, "secs": 0.204, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 99.1071}
+{"widths": [16, 8], "seed": 402, "fit": true, "steps": 84, "secs": 0.04, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 100.0}
+{"widths": [16], "seed": 402, "fit": true, "steps": 198, "secs": 0.079, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 99.1071}
+{"widths": [16], "seed": 403, "fit": true, "steps": 427, "secs": 0.21, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 100.0}
+{"widths": [16, 8], "seed": 403, "fit": true, "steps": 304, "secs": 0.153, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 96.875}
+{"widths": [16, 8], "seed": 404, "fit": true, "steps": 157, "secs": 0.081, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 99.1071}
+{"widths": [16], "seed": 404, "fit": true, "steps": 174, "secs": 0.063, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 100.0}
+{"widths": [16], "seed": 405, "fit": true, "steps": 203, "secs": 0.078, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 98.8839}
+{"widths": [16, 8], "seed": 405, "fit": true, "steps": 204, "secs": 0.106, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 100.0}
+{"widths": [16, 8], "seed": 406, "fit": true, "steps": 252, "secs": 0.119, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 97.3214}
+{"widths": [16], "seed": 406, "fit": true, "steps": 257, "secs": 0.108, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 100.0}
+{"widths": [16], "seed": 407, "fit": true, "steps": 161, "secs": 0.058, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 100.0}
+{"widths": [16, 8], "seed": 407, "fit": true, "steps": 190, "secs": 0.091, "errors": 0, "train": 100.0, "claim": "B1", "task": "11-mux, 256 rows", "test": 98.2143}

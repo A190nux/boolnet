@@ -1,0 +1,10 @@
+{"claim": "F", "start": "default", "seed": 0, "before": 55.475, "train": 55.475, "test": 55.49, "majority": 55.49, "says 1": 100.0}
+{"claim": "F", "start": "default", "seed": 1, "before": 58.125, "train": 58.125, "test": 59.48, "majority": 59.48, "says 1": 100.0}
+{"claim": "F", "start": "default", "seed": 2, "before": 60.35, "train": 60.35, "test": 62.21, "majority": 62.21, "says 1": 100.0}
+{"claim": "F", "start": "default", "seed": 3, "before": 54.9, "train": 54.9, "test": 54.93, "majority": 54.93, "says 1": 100.0}
+{"claim": "F", "start": "default", "seed": 4, "before": 63.4, "train": 68.175, "test": 62.07, "majority": 63.34, "says 1": 93.93}
+{"claim": "F", "start": "live", "seed": 0, "before": 55.475, "train": 75.5, "test": 70.76, "majority": 55.49, "says 1": 56.95}
+{"claim": "F", "start": "live", "seed": 1, "before": 58.125, "train": 58.125, "test": 59.48, "majority": 59.48, "says 1": 100.0}
+{"claim": "F", "start": "live", "seed": 2, "before": 60.35, "train": 60.35, "test": 62.21, "majority": 62.21, "says 1": 100.0}
+{"claim": "F", "start": "live", "seed": 3, "before": 54.9, "train": 54.9, "test": 54.93, "majority": 54.93, "says 1": 100.0}
+{"claim": "F", "start": "live", "seed": 4, "before": 63.4, "train": 70.95, "test": 62.73, "majority": 63.34, "says 1": 85.77}
